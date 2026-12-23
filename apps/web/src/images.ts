@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 // The images joined to a message: which files are taken, how a heavy one is made lighter,
 // and how they go to the server and come back from it.
 import {
@@ -20,11 +21,10 @@ export const REDRAW_OVER_BYTES = 4 * 1024 * 1024;
 export const REDRAW_MAX_SIDE = 2048;
 const REDRAW_QUALITY = 0.86;
 
-export const NOT_AN_IMAGE =
-  "Seules les images (PNG, JPEG, GIF, WebP) et vidéos (MP4, WebM, MOV) peuvent être jointes.";
-export const TOO_MANY = `Pas plus de ${MAX_IMAGES_PER_MESSAGE} fichiers par message.`;
-export const TOO_HEAVY = `Image trop lourde : ${MAX_IMAGE_BYTES / 1024 / 1024} Mo au plus.`;
-export const TOO_HEAVY_VIDEO = `Vidéo trop lourde : ${MAX_VIDEO_BYTES / 1024 / 1024} Mo au plus.`;
+export const notAnImage = () => appText("notAnImage");
+export const tooMany = () => appText("tooMany", MAX_IMAGES_PER_MESSAGE);
+export const tooHeavy = () => appText("tooHeavy", MAX_IMAGE_BYTES / 1024 / 1024);
+export const tooHeavyVideo = () => appText("tooHeavyVideo", MAX_VIDEO_BYTES / 1024 / 1024);
 
 const VIDEO_EXT = /\.(?:mp4|m4v|webm|mov)$/i;
 
@@ -122,8 +122,8 @@ const nameOf = (file: File) => file.name || "image";
 export async function prepareImage(file: File): Promise<Prepared> {
   const plan = planFor(file.type, file.size);
   if (plan === "refuse") {
-    if (isVideoMime(file.type)) throw new Error(TOO_HEAVY_VIDEO);
-    throw new Error(file.type === "image/gif" ? TOO_HEAVY : NOT_AN_IMAGE);
+    if (isVideoMime(file.type)) throw new Error(tooHeavyVideo());
+    throw new Error(file.type === "image/gif" ? tooHeavy() : notAnImage());
   }
   if (plan === "send" || plan === "video") return { blob: file, name: nameOf(file) };
   let bitmap: ImageBitmap;
@@ -133,7 +133,7 @@ export async function prepareImage(file: File): Promise<Prepared> {
     // The browser cannot read it. One of a kind the server keeps still goes if it fits.
     if (isKept(file.type) && file.size <= MAX_IMAGE_BYTES)
       return { blob: file, name: nameOf(file) };
-    throw new Error(isKept(file.type) ? TOO_HEAVY : NOT_AN_IMAGE);
+    throw new Error(isKept(file.type) ? tooHeavy() : notAnImage());
   }
   try {
     const { width, height } = fitWithin(bitmap.width, bitmap.height);
@@ -141,7 +141,7 @@ export async function prepareImage(file: File): Promise<Prepared> {
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error(TOO_HEAVY);
+    if (!context) throw new Error(tooHeavy());
     // A JPEG has no transparency: what was see-through shows on white, as on a page.
     context.fillStyle = "#fff";
     context.fillRect(0, 0, width, height);
@@ -149,7 +149,7 @@ export async function prepareImage(file: File): Promise<Prepared> {
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", REDRAW_QUALITY),
     );
-    if (!blob || blob.size > MAX_IMAGE_BYTES) throw new Error(TOO_HEAVY);
+    if (!blob || blob.size > MAX_IMAGE_BYTES) throw new Error(tooHeavy());
     return { blob, name: jpegName(nameOf(file)) };
   } finally {
     bitmap.close();

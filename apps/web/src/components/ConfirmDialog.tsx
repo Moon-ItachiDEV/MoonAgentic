@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
 
@@ -57,7 +58,7 @@ export function ConfirmDialog({
             {confirm.action}
           </button>
           <button className="b2 soft press" autoFocus disabled={busy} onClick={close}>
-            Annuler
+            {tr("cancel")}
           </button>
         </div>
       </div>

@@ -39,7 +39,7 @@ export function ReadingControls() {
         >
           {scales.map((size) => (
             <option key={size} value={size}>
-              {size} %
+              {tr("percent", size)}
             </option>
           ))}
         </select>
@@ -82,7 +82,7 @@ export function ReadingControls() {
       >
         <div className="detail-card">
           <strong>
-            {tr("preview")} {next.scale} %
+            {tr("preview")} {tr("percent", next.scale)}
           </strong>
           <p>{tr("sampleAnswer")}</p>
           <button className="b2 soft press" onClick={() => edit(undefined)}>

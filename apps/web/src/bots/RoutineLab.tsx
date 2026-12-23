@@ -1,3 +1,5 @@
+import { botsText } from "../i18n/messages/bots.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 import type { BotRoutine } from "@moonagentic/protocol";
 import { useState } from "react";
@@ -28,8 +30,8 @@ function collect(env: BotsEnv, activate?: string) {
         active: r.active || key === activate,
         schedule: r.schedule,
         next: r.next,
-        recipient: "Fil de " + bot.name,
-        output: "Sortie fictive · " + r.name,
+        recipient: botsText("threadOf", bot.name),
+        output: botsText("fictitiousOutput") + r.name,
       });
     }
   }
@@ -83,14 +85,14 @@ export function RoutinePreview({ env, botId }: Base) {
   return (
     <div className="bzcard rl">
       <button className="bzra blue" disabled={busy} onClick={() => open(true)}>
-        Simuler sept jours hors ligne
+        {botsText("simulateSevenDaysOffline")}
       </button>
       <button className="bzra" disabled={busy} onClick={readOthers}>
         {busy
-          ? "Lecture…"
+          ? botsText("reading")
           : read
-            ? "Relire les horaires dans Hermes"
-            : "Lire les horaires de tous les profils dans Hermes"}
+            ? botsText("readSchedulesHermesAgain")
+            : botsText("readSchedulesEveryProfileHermes")}
       </button>
       {trial && <RoutineLab env={env} botId={botId} close={() => open(false)} />}
     </div>
@@ -156,22 +158,14 @@ function RoutineLab({
       open
       tall
       onClose={close}
-      title="Simulation des routines"
-      sub={routine?.name ?? "Copie locale · sept jours"}
+      title={botsText("routineSimulation")}
+      sub={routine?.name ?? botsText("localCopySevenDays")}
     >
       <div className="detail-page">
-        <p>
-          Les horaires sont projetés dans le fuseau de cet appareil ({zone}). Les sorties,
-          destinataires et enchaînements sont fictifs et modifiables pour cet essai. Aucun appel de
-          bot ni envoi. Hermes peut se comporter autrement.
-        </p>
-        {stale && (
-          <p role="alert">
-            La routine a changé ou sa version est inconnue. Relis les horaires avant de l’activer.
-          </p>
-        )}
+        <p>{botsText("schedulesProjectedDevicesTimeZone", zone)}</p>
+        {stale && <p role="alert">{botsText("routineHasChangedVersionUnknown")}</p>}
         <label>
-          Premier jour
+          {botsText("firstDay")}
           <input
             type="date"
             value={day}
@@ -181,11 +175,11 @@ function RoutineLab({
             }}
           />
         </label>
-        <h4>Routines chargées · {jobs.length}</h4>
+        <h4>{botsText("routinesLoaded", jobs.length)}</h4>
         {jobs.map((j) => (
           <details key={j.key} className="detail-card" open={j.key === focus}>
             <summary>
-              {j.owner} · {j.name} · {j.active ? "simulée" : "en pause"}
+              {j.owner} · {j.name} · {j.active ? botsText("simulated") : botsText("paused")}
             </summary>
             <p>{j.schedule}</p>
             <label className="check-line">
@@ -195,10 +189,10 @@ function RoutineLab({
                 disabled={j.key === focus}
                 onChange={(e) => patch(j.key, { active: e.target.checked })}
               />
-              Inclure dans l’essai
+              {botsText("includeTrial")}
             </label>
             <label>
-              Destinataire fictif
+              {botsText("fictitiousRecipient")}
               <input
                 maxLength={100}
                 value={j.recipient}
@@ -206,7 +200,7 @@ function RoutineLab({
               />
             </label>
             <label>
-              Sortie fictive
+              {botsText("fictitiousOutput2")}
               <input
                 maxLength={160}
                 value={j.output}
@@ -214,19 +208,19 @@ function RoutineLab({
               />
             </label>
             <label>
-              Déclencher ensuite
+              {botsText("triggerNext")}
               <select
                 value={j.follow ?? ""}
                 onChange={(e) => patch(j.key, { follow: e.target.value || undefined })}
               >
-                <option value="">Aucune transmission</option>
+                <option value="">{botsText("noHandOff")}</option>
                 {options}
               </select>
             </label>
           </details>
         ))}
         <label>
-          Événement fictif du premier jour
+          {botsText("fictitiousEventFirstDay")}
           <select
             value={seed}
             onChange={(e) => {
@@ -234,13 +228,13 @@ function RoutineLab({
               setSeed(e.target.value);
             }}
           >
-            <option value="">Horaires uniquement</option>
+            <option value="">{botsText("schedulesOnly")}</option>
             {options}
           </select>
         </label>
         {seed && (
           <label>
-            Heure de l’événement
+            {botsText("eventTime")}
             <input
               type="time"
               value={time}
@@ -252,17 +246,17 @@ function RoutineLab({
           </label>
         )}
         <button type="button" className="b2 ink press" disabled={!day} onClick={run}>
-          Simuler sans envoi
+          {botsText("simulateWithoutSending")}
         </button>
         {error && <p role="alert">{error}</p>}
         {report && (
           <>
-            <h3 role="status">{report.rows.length} étapes fictives sur sept jours</h3>
+            <h3 role="status">{botsText("fictitiousStepsOverSevenDays", report.rows.length)}</h3>
             {report.warnings.map((w) => (
               <p key={w}>{w}</p>
             ))}
             <label>
-              Jour simulé
+              {botsText("simulatedDay")}
               <select
                 value={selected}
                 onChange={(e) => {
@@ -270,36 +264,34 @@ function RoutineLab({
                   more(40);
                 }}
               >
-                <option value="">Toute la semaine</option>
+                <option value="">{botsText("wholeWeek")}</option>
                 {report.days.map((d) => (
                   <option key={d}>{d}</option>
                 ))}
               </select>
             </label>
-            {!rows.length && <p>Aucun événement prévu sur la période choisie.</p>}
+            {!rows.length && <p>{botsText("noEventPlannedChosenPeriod")}</p>}
             {rows.slice(0, limit).map((r, i) => (
               <section className="detail-card" key={i}>
                 <small>
-                  {clock.format(r.at)} · {r.from ?? "Horaire"}
+                  {clock.format(r.at)} · {r.from ?? botsText("schedule")}
                 </small>
                 <h4>
                   {r.job} → {r.recipient}
                 </h4>
                 <p>{r.output}</p>
-                {r.overlap && <p>{r.duplicate ? "Doublon potentiel" : "Chevauchement"}</p>}
+                {r.overlap && (
+                  <p>{r.duplicate ? botsText("possibleDuplicate") : botsText("overlap")}</p>
+                )}
               </section>
             ))}
             {rows.length > limit && (
               <button type="button" className="b2 soft press" onClick={() => more(limit + 40)}>
-                Voir la suite
+                {tr("decisionMore")}
               </button>
             )}
             {apply && !error && !stale && !report.rows.some((r) => r.key === focus) && (
-              <p role="status">
-                Aucune étape sur ces sept jours pour cette routine (par exemple un rythme mensuel ou
-                une date ultérieure). Tu peux ajouter un événement fictif pour tester un
-                enchaînement ou confirmer l’activation.
-              </p>
+              <p role="status">{botsText("noStepOverTheseSeven")}</p>
             )}
             {apply && !error && !stale && (
               <>
@@ -309,18 +301,17 @@ function RoutineLab({
                     checked={accept}
                     onChange={(e) => confirm(e.target.checked)}
                   />
-                  J’ai vérifié cet essai. Seule la routine réelle « {routine?.name} » sera activée
-                  avec ses réglages d’origine.
+                  {botsText("iCheckedTrialOnlyReal", routine?.name)}
                 </label>
                 <button type="button" className="b2 ink press" disabled={!accept} onClick={apply}>
-                  Activer dans Hermes
+                  {botsText("turnHermes")}
                 </button>
               </>
             )}
           </>
         )}
         <button type="button" className="b2 soft press" onClick={close}>
-          Fermer sans activer
+          {botsText("closeWithoutTurning")}
         </button>
       </div>
     </Sheet>

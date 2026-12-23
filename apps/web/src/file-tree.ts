@@ -1,4 +1,5 @@
-import { region } from "./i18n/locale.ts";
+import { number } from "./i18n/locale.ts";
+import { tr } from "./i18n/text.ts";
 // The « Fichiers » tab's tree of a thread's folder, from the flat list the server gives.
 
 export interface FileDir {
@@ -62,7 +63,7 @@ export function changesUnder(dir: string, changed: Iterable<string>): number {
 
 /** A size as people read it: bytes under 1 Ko, then whole Ko. */
 export const fileSize = (bytes: number) =>
-  bytes < 1024 ? `${bytes} o` : `${Math.round(bytes / 1024).toLocaleString(region())} Ko`;
+  bytes < 1024 ? tr("byteSize", bytes) : tr("kibibytes", number(Math.round(bytes / 1024)));
 
 /** The lines of a file, whatever its line endings; the newline that ends it starts none. */
 export function fileLines(text: string): string[] {

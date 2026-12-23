@@ -1,17 +1,18 @@
+import { proceduresText } from "../i18n/messages/procedures.ts";
 // A template can only describe public actions and ordinal edges. The binding
 // (target, paths in the objective, agents, date) never goes into local storage.
 export const actions = [
-  "Définir le périmètre et les critères de réussite",
-  "Vérifier les prérequis et lister les risques",
-  "Préparer les changements dans le projet",
-  "Exécuter les tests et joindre leurs résultats",
-  "Relire les changements et signaler les blocages",
-  "Préparer les notes de livraison et le retour arrière",
-  "Vérifier les preuves et proposer une décision de livraison",
-  "Comparer les performances avant et après",
-  "Mettre à jour la documentation",
-  "Contrôler l’accessibilité et le parcours mobile",
-] as const;
+  () => proceduresText("actionScope"),
+  () => proceduresText("actionRisks"),
+  () => proceduresText("actionChanges"),
+  () => proceduresText("actionTests"),
+  () => proceduresText("actionReview"),
+  () => proceduresText("actionNotes"),
+  () => proceduresText("actionDecision"),
+  () => proceduresText("actionSpeed"),
+  () => proceduresText("actionDocs"),
+  () => proceduresText("actionMobile"),
+];
 export type Phase = { action: number; after?: number; pause: boolean };
 export const delivery: Phase[] = Array.from({ length: 7 }, (_, i) => ({
   action: i,
@@ -39,9 +40,9 @@ export function bindPlan(
 ) {
   return phases.map(({ action, after, pause }, i) => ({
     text: [
-      actions[action],
+      actions[action]!(),
       objective.trim(),
-      evidence.trim() && `Preuve demandée · ${evidence.trim()}`,
+      evidence.trim() && proceduresText("requestedEvidence", evidence.trim()),
     ]
       .filter(Boolean)
       .join("\n"),

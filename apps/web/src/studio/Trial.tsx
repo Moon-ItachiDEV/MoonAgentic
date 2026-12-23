@@ -1,3 +1,5 @@
+import { region } from "../i18n/locale.ts";
+import { studioText } from "../i18n/messages/studio.ts";
 import { useState } from "react";
 import { newId } from "../connection.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -12,6 +14,7 @@ import {
   tally,
   format,
   comparable,
+  themeText,
 } from "./board.ts";
 import { Picture } from "./Picture.tsx";
 
@@ -20,7 +23,7 @@ interface Props {
   save: (board: Board) => Promise<void>;
   busy: boolean;
 }
-const label = (index: number) => "Variante " + String.fromCharCode(65 + index);
+const label = (index: number) => studioText("variant") + String.fromCharCode(65 + index);
 function BallotForm({
   trial,
   frames,
@@ -40,13 +43,13 @@ function BallotForm({
   const [index, show] = useState(0);
   const frame = frames.find((f) => f.id === order[index])!;
   return (
-    <Sheet open tall title="Comparaison à l’aveugle" onClose={cancel}>
+    <Sheet open tall title={studioText("blindComparison")} onClose={cancel}>
       <div className="detail-page">
         <p>
-          {frame.width} × {frame.height} · {frame.theme}
+          {frame.width} × {frame.height} · {themeText(frame.theme)}
         </p>
         <label>
-          Pseudonyme
+          {studioText("pseudonym")}
           <input value={who} maxLength={70} onChange={(e) => identify(e.target.value)} />
         </label>
         <ol>
@@ -67,14 +70,14 @@ function BallotForm({
           ))}
         </div>
         <Picture png={frame.png} alt={label(index)} />
-        {[...trial.criteria, "Préférence générale"].map((item, i) => (
+        {[...trial.criteria, studioText("overallPreference")].map((item, i) => (
           <label key={i}>
             {item}
             <select
               value={answers[i]}
               onChange={(e) => setAnswers(answers.with(i, e.target.value))}
             >
-              <option value="">Choisir</option>
+              <option value="">{studioText("choose")}</option>
               {order.map((_, k) => (
                 <option key={k} value={k + 1}>
                   {label(k)}
@@ -95,12 +98,12 @@ function BallotForm({
             try {
               await submit({ who: who.trim(), at: Date.now(), order, picks, winner });
             } catch (e) {
-              setError(e instanceof Error ? e.message : "Enregistrement impossible.");
+              setError(e instanceof Error ? e.message : studioText("couldntSave2"));
               setBusy(false);
             }
           }}
         >
-          Enregistrer mon avis
+          {studioText("saveMyOpinion")}
         </button>
       </div>
     </Sheet>
@@ -133,17 +136,14 @@ export function Trials({ board, save, busy }: Props) {
   }
   return (
     <>
-      <p>
-        Deux à quatre captures, présentées dans un ordre aléatoire sur cet appareil. Vérifie que le
-        contenu visible ne révèle pas l’auteur.
-      </p>
+      <p>{studioText("twoFourCapturesShownRandom")}</p>
       <label>
         Session
         <select value={id} onChange={(e) => open(e.target.value)}>
-          <option value="">Nouvelle comparaison</option>
+          <option value="">{studioText("newComparison")}</option>
           {board.trials.map((t, i) => (
             <option key={t.id} value={t.id}>
-              Session {i + 1} · {t.votes.length} avis
+              {studioText("sessionOpinions", i + 1, t.votes.length)}
             </option>
           ))}
         </select>
@@ -171,7 +171,7 @@ export function Trials({ board, save, busy }: Props) {
             </label>
           ))}
           <label>
-            Tâches et critères, un par ligne
+            {studioText("tasksCriteriaOnePerLine")}
             <textarea value={text} maxLength={3000} onChange={(e) => change(e.target.value)} />
           </label>
           <button
@@ -185,11 +185,11 @@ export function Trials({ board, save, busy }: Props) {
                 pick([]);
                 change("");
               } catch (e) {
-                setError(e instanceof Error ? e.message : "Création impossible.");
+                setError(e instanceof Error ? e.message : studioText("couldntCreate"));
               }
             }}
           >
-            Fixer les critères
+            {studioText("setCriteria")}
           </button>
         </>
       ) : (
@@ -209,7 +209,7 @@ export function Trials({ board, save, busy }: Props) {
                 hide(true);
               }}
             >
-              Commencer un avis
+              {studioText("startOpinion")}
             </button>
           )}
           {blind && (
@@ -228,16 +228,20 @@ export function Trials({ board, save, busy }: Props) {
             disabled={!trial.votes.length}
             onClick={() => reveal(!summary)}
           >
-            {summary ? "Masquer les résultats" : "Révéler la synthèse"} · {trial.votes.length} avis
+            {studioText(
+              "opinions",
+              summary ? studioText("hideResults") : studioText("revealSummary"),
+              trial.votes.length,
+            )}
           </button>
           {summary && (
             <>
-              <small>Ce panel guide une itération. Il ne représente pas une étude de marché.</small>
+              <small>{studioText("panelGuidesIterationNotMarket")}</small>
               {tally(trial).map((question, i) => (
                 <article key={i} className="detail-card">
                   <h4>
                     {question.label}
-                    {question.disputed ? " · désaccord" : ""}
+                    {question.disputed ? studioText("disagreement") : ""}
                   </h4>
                   {question.counts.map((c) => (
                     <p key={c.frame}>
@@ -250,7 +254,7 @@ export function Trials({ board, save, busy }: Props) {
               {trial.votes.map((v) => (
                 <details key={v.who} className="detail-card">
                   <summary>
-                    {v.who} · {new Date(v.at).toLocaleString()}
+                    {v.who} · {new Date(v.at).toLocaleString(region())}
                   </summary>
                   {v.order.map((key, i) => (
                     <p key={key}>
@@ -262,20 +266,20 @@ export function Trials({ board, save, busy }: Props) {
                       {trial.criteria[i]} · {name(key)}
                     </p>
                   ))}
-                  <p>Préférence · {name(v.winner)}</p>
+                  <p>{studioText("preference", name(v.winner))}</p>
                 </details>
               ))}
               {trial.decision ? (
                 <article className="detail-card">
-                  <h4>Décision · {name(trial.decision.frame)}</h4>
+                  <h4>{studioText("decision", name(trial.decision.frame))}</h4>
                   <p>{trial.decision.note}</p>
                 </article>
               ) : (
                 <>
                   <label>
-                    Version retenue
+                    {studioText("versionKept")}
                     <select value={winner} onChange={(e) => prefer(e.target.value)}>
-                      <option value="">Choisir</option>
+                      <option value="">{studioText("choose")}</option>
                       {trial.frames.map((key) => (
                         <option key={key} value={key}>
                           {name(key)}
@@ -284,7 +288,7 @@ export function Trials({ board, save, busy }: Props) {
                     </select>
                   </label>
                   <label>
-                    Note de décision
+                    {studioText("decisionNote")}
                     <textarea
                       maxLength={2000}
                       value={note}
@@ -305,7 +309,7 @@ export function Trials({ board, save, busy }: Props) {
                       }
                     }}
                   >
-                    Enregistrer la décision et terminer
+                    {studioText("saveDecisionFinish")}
                   </button>
                 </>
               )}

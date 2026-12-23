@@ -329,7 +329,7 @@ describe("Connection heartbeat, wake, and notices", () => {
     await tick();
     expect([conn.send({ type: "thread.cancel", threadId: "t" }), st(conn).notice]).toEqual([
       false,
-      C.NOT_SENT,
+      C.notSent(),
     ]);
     conn.dismissNotice();
     expect([conn.send({ type: "thread.open", threadId: "t" }), st(conn).notice]).toEqual([
@@ -423,7 +423,7 @@ describe("Connection requests, epochs, limits, and timelines", () => {
     expect(creates(next)).toEqual([create]);
     next.emit({ type: "created", requestId: "req-1", id: "t-1" });
     await expect(asked).resolves.toBe("t-1");
-    const rej2 = expect(conn.request(create)).rejects.toThrow(C.LOST_UNKNOWN);
+    const rej2 = expect(conn.request(create)).rejects.toThrow(C.lostUnknown());
     next.closeNow();
     await tick(1_000);
     const third = lastWs();
@@ -431,7 +431,7 @@ describe("Connection requests, epochs, limits, and timelines", () => {
     third.emit(snap("run-2"));
     await rej2;
     expect([creates(third), timers()]).toEqual([[], 0]);
-    const rej3 = expect(askSearch(conn, "req-close")).rejects.toThrow(C.LOST_UNKNOWN);
+    const rej3 = expect(askSearch(conn, "req-close")).rejects.toThrow(C.lostUnknown());
     third.closeNow();
     expect(st(conn).status).toBe("closed");
     await tick(5_000);
@@ -446,7 +446,7 @@ describe("Connection requests, epochs, limits, and timelines", () => {
   ])("rejects pending requests when refused at %s", async (_name, code, refuses, advanceMs) => {
     const { conn, socket } = await openConn({ askTimeoutMs: 60_000 });
     socket.emit(snap("run-1"));
-    const rejected = expect(askSearch(conn, "q")).rejects.toThrow(C.LOST_UNKNOWN);
+    const rejected = expect(askSearch(conn, "q")).rejects.toThrow(C.lostUnknown());
     const failFetch = vi.fn(async (u: string) => res(refuses(u) ? 401 : 204));
     vi.stubGlobal("fetch", failFetch);
     socket.closeNow(code);
@@ -458,8 +458,8 @@ describe("Connection requests, epochs, limits, and timelines", () => {
   it("blocks over-limit messages, rejects offline ask without timers, and ignores malformed JSON", async () => {
     const { conn: offline } = await setupConn({ askTimeoutMs: 5_000 });
     const before = timers();
-    await expect(askSearch(offline, "req-offline", "w")).rejects.toThrow(C.NOT_SENT);
-    expect(st(offline).notice).toBe(C.NOT_SENT);
+    await expect(askSearch(offline, "req-offline", "w")).rejects.toThrow(C.notSent());
+    expect(st(offline).notice).toBe(C.notSent());
     offline.dismissNotice();
     expect(timers()).toBe(before);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -618,7 +618,7 @@ describe("silent drops, frame byte limits, and confirmation tracking", () => {
       expect(
         conn.send({ type: "permission.respond", threadId: "t", itemId: "r", optionId: "allow" }),
       ).toBe(true);
-      const rejected = expect(conn.request(create)).rejects.toThrow(C.LOST_UNKNOWN);
+      const rejected = expect(conn.request(create)).rejects.toThrow(C.lostUnknown());
       expect(conn.desktopSleep()).toBe(3);
       await rejected;
       live.closeNow();
@@ -935,14 +935,14 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     expect(conn.waitsForConfirmation(sendId)).toBe(true);
     socket.closeNow(4003);
     await tick();
-    expect([st(conn).status, conn.pairError]).toEqual(["unauthorized", C.DEVICE_REMOVED]);
+    expect([st(conn).status, conn.pairError]).toEqual(["unauthorized", C.deviceRemoved()]);
     expect([
       env.local.has(TOK_KEY),
       env.local.has(DRAFT_KEY),
       conn.waitsForConfirmation(sendId),
     ]).toEqual([false, false, false]);
     const reloaded = new Connection({ pingMs: 0 });
-    expect([st(reloaded).status, reloaded.pairError]).toEqual(["unauthorized", C.DEVICE_REMOVED]);
+    expect([st(reloaded).status, reloaded.pairError]).toEqual(["unauthorized", C.deviceRemoved()]);
 
     const tickets: string[] = [];
     let current = "old-token";
@@ -1131,7 +1131,7 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     s4.closeNow();
     const caught = timedOut.catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
     await tick(600);
-    expect(await caught).toBe(C.LOST_UNKNOWN);
+    expect(await caught).toBe(C.lostUnknown());
     expect(c4.waitsForConfirmation(expiredSendId)).toBe(false);
     await tick(1_000);
     const s5 = lastWs();

@@ -1,3 +1,5 @@
+import { sharingText, sharingCount } from "../i18n/messages/sharing.ts";
+import { tr } from "../i18n/text.ts";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { appLock } from "../app-lock.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -26,7 +28,7 @@ export default function ShareCheck(props: ShareProps) {
 }
 
 function Copies({
-  title = "Vérifier le partage",
+  title = sharingText("checkWhatShare"),
   source,
   dest,
   label,
@@ -57,31 +59,28 @@ function Copies({
   };
   const change = (next: string) => update(values.with(index, next));
   return (
-    <Sheet open title={title} sub="Copie locale · original conservé" onClose={onClose}>
+    <Sheet open title={title} sub={sharingText("localCopyOriginalKept")} onClose={onClose}>
       <div className="detail-page">
         <div className="detail-card">
           <h4>Destination</h4>
           <p>{dest}</p>
         </div>
         {extra?.(value, change)}
-        <small>
-          Analyse locale du texte uniquement. Des données privées peuvent passer inaperçues,
-          notamment dans les images. Relis la copie avant de continuer.
-        </small>
+        <small>{sharingText("localAnalysisTextOnlyPrivate")}</small>
         {values.length > 1 && (
           <label>
-            Discussion à relire
+            {sharingText("conversationReview")}
             <select value={index} onChange={(e) => setIndex(Number(e.target.value))}>
               {values.map((_, i) => (
                 <option key={i} value={i}>
-                  Discussion {i + 1} · {findings[i]!.length} à vérifier
+                  {sharingText("conversationCheck", i + 1, findings[i]!.length)}
                 </option>
               ))}
             </select>
           </label>
         )}
         <label>
-          Copie finale
+          {sharingText("finalCopy")}
           <textarea
             ref={editor}
             spellCheck={false}
@@ -93,12 +92,12 @@ function Copies({
           />
         </label>
         <label>
-          Autre terme à masquer
+          {sharingText("anotherTermHide")}
           <input
             type="text"
             autoComplete="off"
             spellCheck={false}
-            placeholder="Texte exact, même casse"
+            placeholder={sharingText("exactTextSameCase")}
             value={term}
             onChange={(e) => {
               setTerm(e.target.value);
@@ -115,7 +114,7 @@ function Copies({
               setTerm("");
             }}
           >
-            Tout masquer ({total})
+            {sharingText("hideAll", total)}
           </button>
           <button
             className="b2 soft press"
@@ -127,21 +126,19 @@ function Copies({
               }
             }}
           >
-            Annuler la modification
+            {sharingText("undoChange")}
           </button>
           <button
             className="b2 soft press"
             disabled={values === source}
             onClick={() => update(source)}
           >
-            Rétablir l’original
+            {sharingText("restoreOriginal")}
           </button>
         </div>
         {hits.length > 0 && (
           <div className="detail-card">
-            <h4>
-              {hits.length} passage{hits.length > 1 ? "s" : ""} à vérifier
-            </h4>
+            <h4>{sharingCount("passagesCheck", hits.length, hits.length)}</h4>
             {hits.slice(0, 20).map((hit) => (
               <div key={hit.from} className="detail-actions">
                 <button
@@ -159,22 +156,20 @@ function Copies({
                   </mark>
                 </button>
                 <button className="b2 soft press" onClick={() => change(mask(value, [hit]))}>
-                  Masquer
+                  {tr("hide")}
                 </button>
               </div>
             ))}
-            {hits.length > 20 && (
-              <small>20 premiers affichés. « Tout masquer » traite toutes les discussions.</small>
-            )}
+            {hits.length > 20 && <small>{sharingText("first20ShownHideAll")}</small>}
           </div>
         )}
         <label className="check-line">
           <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-          J’ai vérifié la destination et le contenu
+          {sharingText("iCheckedDestinationContents")}
         </label>
         <div className="detail-actions">
           <button className="b2 soft press" onClick={onClose}>
-            Annuler
+            {tr("cancel")}
           </button>
           <button
             className="b2 ink press"

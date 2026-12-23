@@ -1,3 +1,5 @@
+import { sharingText } from "../i18n/messages/sharing.ts";
+import { tr } from "../i18n/text.ts";
 import {
   recipientRevision,
   contextWords,
@@ -49,35 +51,32 @@ function Excerpts({
   };
   return (
     <div className="detail-card">
-      <h4>Texte retenu · {sizeLabel(new TextEncoder().encode(value).length)}</h4>
-      <p>Les extraits sont dans la copie ci-dessous. Les adresses de PR sont envoyées en entier.</p>
+      <h4>{sharingText("textKept", sizeLabel(new TextEncoder().encode(value).length))}</h4>
+      <p>{sharingText("excerptsCopyBelowPrAddresses")}</p>
       {links.length > 0 && (
         <ul>
           {[...new Set(links)].map((x) => (
             <li key={x}>
-              {x} {counts.get(x)! > 1 && " · en double"}
+              {x} {counts.get(x)! > 1 && sharingText("duplicate")}
             </li>
           ))}
         </ul>
       )}
       {words.length > 0 && (
         <>
-          <p>
-            Les mentions peuvent joindre automatiquement des fichiers ou des instructions. Pour les
-            vérifier, l’hôte reçoit seulement les mentions.
-          </p>
+          <p>{sharingText("mentionsCanAutomaticallyAttachFiles")}</p>
           {project && words.length <= 100 && words.every((w) => w.raw.length <= 512) ? (
             <button
               className="b2 soft press"
               disabled={report === "busy"}
               onClick={() => void preview()}
             >
-              Vérifier les mentions sur l’hôte
+              {sharingText("checkMentionsHost")}
             </button>
           ) : (
-            <p>Vérification indisponible pour cette liste</p>
+            <p>{sharingText("cantCheckList")}</p>
           )}
-          {report === "failed" && <p role="status">Impossible de vérifier ces mentions.</p>}
+          {report === "failed" && <p role="status">{sharingText("theseMentionsCantChecked")}</p>}
           <ul>
             {words.slice(0, 100).map((w) => {
               const target =
@@ -88,36 +87,30 @@ function Excerpts({
               return (
                 <li key={w.from}>
                   {w.raw}
-                  {counts.get(w.raw)! > 1 && " · en double"} ·{" "}
+                  {counts.get(w.raw)! > 1 && sharingText("duplicate")} ·{" "}
                   {!Array.isArray(report)
-                    ? "non vérifiée"
+                    ? sharingText("notChecked")
                     : !target
-                      ? "omise comme pièce"
+                      ? sharingText("leftOutAttachment")
                       : target.canEmbed
                         ? target.inline
-                          ? "texte prévu"
-                          : "texte ou lien selon l’agent"
-                        : "lien prévu"}
+                          ? sharingText("textPlanned")
+                          : sharingText("textLinkDependingAgent")
+                        : sharingText("linkPlanned")}
                   <button
                     className="detail-link"
                     onClick={() => change(value.slice(0, w.from) + value.slice(w.to))}
                   >
-                    Retirer la mention
+                    {sharingText("removeMention")}
                   </button>
                 </li>
               );
             })}
           </ul>
-          <small>
-            Estimation à l’instant de la vérification. Fichiers et instructions peuvent changer
-            avant le tour, notamment en file. Le texte des mentions absentes reste dans la copie.
-          </small>
+          <small>{sharingText("estimateTimeCheckFilesInstructions")}</small>
         </>
       )}
-      <small>
-        Le fournisseur peut ajouter, raccourcir ou ignorer du contexte. Nombre de jetons et lecture
-        effective inconnus.
-      </small>
+      <small>{sharingText("providerMayAddShortenIgnore")}</small>
     </div>
   );
 }
@@ -161,12 +154,13 @@ export default function SendPreview({
   const action = submission.kind === "action";
   const source = submission.kind === "send" ? submission.text : "";
   const branch =
-    thread?.workspace?.branch ?? (!thread && project?.git && isolated ? "Nouvelle branche" : "");
+    thread?.workspace?.branch ??
+    (!thread && project?.git && isolated ? sharingText("newBranch") : "");
   const dest = [
-    project?.name ?? "Discussions",
-    thread?.title ?? "Nouvelle discussion",
-    agent?.name ?? "Agent indisponible",
-    model ?? "Modèle par défaut",
+    project?.name ?? tr("discussions"),
+    thread?.title ?? tr("newChat"),
+    agent?.name ?? sharingText("agentUnavailable"),
+    model ?? tr("defaultModel"),
     mode,
     branch,
   ]
@@ -194,12 +188,12 @@ export default function SendPreview({
     (running ? images.drafts.length > 0 : !canSend);
   return (
     <ShareCheck
-      title="Vérifier l’envoi"
+      title={tr("checkSend")}
       key={JSON.stringify([source, project?.id, thread?.id])}
       source={[source]}
       dest={dest}
       revision={revision}
-      label={running ? "Mettre en file" : "Envoyer cette copie"}
+      label={running ? tr("enqueue") : sharingText("sendCopy")}
       disabled={!!blocked}
       canSendEmpty={images.ready.length > 0}
       onClose={onClose}
@@ -214,7 +208,7 @@ export default function SendPreview({
           (thread && (!current || expected !== recipientRevision(current)))
         ) {
           onClose();
-          connection.notify("Destination modifiée. Vérifie le message à nouveau.");
+          connection.notify(sharingText("destinationChangedCheckMessageAgain"));
           return;
         }
         onSend({
@@ -224,27 +218,24 @@ export default function SendPreview({
       }}
       extra={(value, change) => (
         <>
-          {thread && (
-            <small>
-              Fil {thread.id} · Projet {thread.projectId}
-            </small>
-          )}
-          {!online && <p role="status">Reconnexion nécessaire</p>}
+          {thread && <small>{sharingText("threadProject", thread.id, thread.projectId)}</small>}
+          {!online && <p role="status">{sharingText("reconnectionNeeded")}</p>}
           {action ? (
-            <p>Commande locale. Reviens au brouillon pour la modifier. Rien ne sera exécuté ici.</p>
+            <p>{sharingText("localCommandGoBackDraft")}</p>
           ) : (
             <>
               <p>
                 {running
-                  ? `En file après le tour en cours · ${thread?.queue?.length ?? 0} en attente. L’agent peut changer après la mise en file.`
-                  : "Envoi direct"}
+                  ? sharingText("queuedAfterCurrentTurnWaiting", thread?.queue?.length ?? 0)
+                  : sharingText("directSending")}
               </p>
               <div className="detail-card">
-                <h4>Pièces · {images.ready.length} reçues par l’hôte</h4>
+                <h4>{sharingText("attachmentsReceivedHost", images.ready.length)}</h4>
                 {images.drafts.map((d, i) => (
                   <div className="detail-actions" key={d.key}>
                     <span>
-                      {d.image?.name ?? d.name} · {d.image ? sizeLabel(d.image.size) : "En attente"}
+                      {d.image?.name ?? d.name} ·{" "}
+                      {d.image ? sizeLabel(d.image.size) : tr("pending")}
                       {d.image &&
                         images.drafts
                           .slice(0, i)
@@ -253,25 +244,22 @@ export default function SendPreview({
                               other.image?.name === d.image!.name &&
                               other.image?.size === d.image!.size,
                           ) &&
-                        " · doublon possible"}
+                        sharingText("possibleDuplicate")}
                     </span>
                     <button
                       type="button"
                       className="b2 soft press"
                       onClick={() => images.remove(d.key)}
                     >
-                      Retirer du brouillon
+                      {sharingText("removeDraft")}
                     </button>
                   </div>
                 ))}
                 {running && images.drafts.length > 0 && (
-                  <p>La file ne prend aucune pièce. Retire-les ou attends la fin du tour.</p>
+                  <p>{sharingText("queueTakesNoAttachmentsRemove")}</p>
                 )}
                 {images.drafts.length > 0 && (
-                  <small>
-                    Vérifie aussi les noms et le contenu des pièces. Le masquage du texte ne modifie
-                    aucun fichier.
-                  </small>
+                  <small>{sharingText("alsoCheckNamesContentsAttachments")}</small>
                 )}
               </div>
               <Excerpts

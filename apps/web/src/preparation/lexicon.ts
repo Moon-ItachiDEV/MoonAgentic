@@ -1,3 +1,4 @@
+import { preparationText } from "../i18n/messages/preparation.ts";
 import { messageTokens } from "../commands.ts";
 
 export interface Term {
@@ -22,9 +23,7 @@ export function parseLexicon(text: string) {
       /(?:^|[\s(])[@$]/.test(target) ||
       words.some((w) => w.heard.toLowerCase() === heard.toLowerCase())
     ) {
-      errors.push(
-        `Ligne ${index + 1} à corriger. Il faut une expression unique et une écriture sans mention @ ou $.`,
-      );
+      errors.push(preparationText("lineNeedsFixingTakesUnique", index + 1));
     } else {
       words.push({
         heard,
@@ -34,7 +33,7 @@ export function parseLexicon(text: string) {
       });
     }
   }
-  if (words.length > 100) errors.push("Limite de 100 termes.");
+  if (words.length > 100) errors.push(preparationText("limit100Terms"));
   return { words: words.slice(0, 100), errors };
 }
 export function suggestTerms(text: string, terms: Term[]) {
@@ -68,5 +67,5 @@ export function suggestTerms(text: string, terms: Term[]) {
 }
 /** Recognition output must not turn a future Enter key into a local action. */
 export function inertSpeech(value: string) {
-  return /^\s*\//.test(value) ? "Dictée — " + value.trim() : value;
+  return /^\s*\//.test(value) ? preparationText("dictation") + value.trim() : value;
 }

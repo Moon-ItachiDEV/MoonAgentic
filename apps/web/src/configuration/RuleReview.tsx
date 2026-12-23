@@ -1,3 +1,5 @@
+import { profilesText } from "../i18n/messages/profiles.ts";
+import { tr } from "../i18n/text.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { MemoryOverview, ProjectSetup } from "@moonagentic/protocol";
 import { useState, useMemo } from "react";
@@ -22,12 +24,12 @@ export function ConfirmInstructions(props: {
         disabled={!props.enabled || props.busy}
         onClick={() => setOpen(true)}
       >
-        Enregistrer
+        {profilesText("save")}
       </button>
       {open && (
-        <Sheet open onClose={() => setOpen(false)} title="Valider les consignes">
+        <Sheet open onClose={() => setOpen(false)} title={profilesText("saveInstructions")}>
           <div className="detail-page">
-            <p>Cette modification de AGENTS.md sera visible dans le dépôt.</p>
+            <p>{profilesText("changeAgentsMdWillVisible")}</p>
             <pre>{difference(props.before, props.after)}</pre>
             {props.error && <p role="alert">{props.error}</p>}
             <button
@@ -36,7 +38,7 @@ export function ConfirmInstructions(props: {
               disabled={!props.enabled || props.busy}
               onClick={props.save}
             >
-              Confirmer la modification
+              {profilesText("confirmChange")}
             </button>
             <button
               type="button"
@@ -44,7 +46,7 @@ export function ConfirmInstructions(props: {
               disabled={props.busy}
               onClick={() => setOpen(false)}
             >
-              Revenir au texte
+              {profilesText("backText")}
             </button>
           </div>
         </Sheet>
@@ -58,7 +60,8 @@ function Origin({ rule }: { rule: Rule }) {
     <>
       <h4>{rule.text}</h4>
       <small>
-        {rule.title} · {rule.scope} · {rule.at ? stamp(rule.at) : "Date de révision inconnue"}
+        {rule.title} · {rule.scope} ·{" "}
+        {rule.at ? stamp(rule.at) : profilesText("unknownRevisionDate")}
       </small>
       {rule.quote && <pre>{rule.quote}</pre>}
     </>
@@ -156,7 +159,7 @@ export function RuleReview({
             setError("");
           }}
         >
-          Examiner le retrait
+          {profilesText("examineRemoval")}
         </button>
       )}
     </section>
@@ -172,28 +175,28 @@ export function RuleReview({
           void read();
         }}
       >
-        Examiner les règles du projet
+        {profilesText("examineProjectsRules")}
       </button>
       {open && (
         <Sheet
           open
           tall
           onClose={() => setOpen(false)}
-          title="Origine des règles"
-          sub="Mémoire et AGENTS.md"
+          title={profilesText("whereRulesCome")}
+          sub={profilesText("memoryAgentsMd")}
         >
           <div className="detail-page">
-            {busy && <p role="status">Lecture en cours…</p>}
+            {busy && <p role="status">{profilesText("reading")}</p>}
             {error && <p role="alert">{error}</p>}
             {pending && data ? (
               <>
-                <h3>Retirer cette règle</h3>
+                <h3>{profilesText("removeRule")}</h3>
                 <section className="detail-card">
                   <Origin rule={pending} />
                 </section>
                 {pending.line !== undefined ? (
                   <>
-                    <p>Modification des consignes partagées du dépôt</p>
+                    <p>{profilesText("changeRepositorysSharedInstructions")}</p>
                     <pre>
                       {difference(
                         data.setup.rules.text,
@@ -202,10 +205,7 @@ export function RuleReview({
                     </pre>
                   </>
                 ) : (
-                  <p>
-                    Cette note sera oubliée pour le périmètre « {pending.scope} ». Les conversations
-                    déjà commencées peuvent en garder une copie.
-                  </p>
+                  <p>{profilesText("noteWillForgottenScopeConversations", pending.scope)}</p>
                 )}
                 <button
                   type="button"
@@ -213,7 +213,7 @@ export function RuleReview({
                   disabled={busy}
                   onClick={() => remove(pending)}
                 >
-                  Confirmer le retrait
+                  {profilesText("confirmRemoval")}
                 </button>
                 <button
                   type="button"
@@ -221,29 +221,22 @@ export function RuleReview({
                   disabled={busy}
                   onClick={() => setPending(undefined)}
                 >
-                  Annuler
+                  {tr("cancel")}
                 </button>
               </>
             ) : (
               data && (
                 <>
-                  <p>
-                    Les préférences générales, notes du projet et lignes de AGENTS.md sont comparées
-                    localement. Les oppositions de format, de langue ou de consigne restent des
-                    hypothèses. Les dates du dépôt sont celles du fichier.
-                  </p>
+                  <p>{profilesText("generalPreferencesProjectNotesLines")}</p>
                   {data.setup.rules.tooBig && (
-                    <p role="alert">AGENTS.md est trop volumineux pour cette comparaison.</p>
+                    <p role="alert">{profilesText("agentsMdTooLargeComparison")}</p>
                   )}
-                  <h3 role="status">{visible.length} contradiction(s) possible(s)</h3>
-                  {truncated && <p>Seules les 200 premières paires sont analysées.</p>}
+                  <h3 role="status">{profilesText("possibleContradictionS", visible.length)}</h3>
+                  {truncated && <p>{profilesText("onlyFirst200PairsAnalyzed")}</p>}
                   {visible.slice(0, count).map(({ a, b, key, reason }) => (
                     <details key={key} className="detail-card">
                       <summary>{reason}</summary>
-                      <p>
-                        Quelle règle conserver ? Examine le retrait de l’autre ou écarte cette
-                        hypothèse.
-                      </p>
+                      <p>{profilesText("whichRuleShouldKeptExamine")}</p>
                       {origin(a)}
                       {origin(b)}
                       <button
@@ -251,7 +244,7 @@ export function RuleReview({
                         className="b2 soft press"
                         onClick={() => setDismissed(new Set([...dismissed, key]))}
                       >
-                        Écarter cette hypothèse
+                        {profilesText("dismissHypothesis")}
                       </button>
                     </details>
                   ))}
@@ -261,12 +254,12 @@ export function RuleReview({
                       className="detail-link"
                       onClick={() => setDismissed(new Set())}
                     >
-                      Revoir les hypothèses écartées ici
+                      {profilesText("showHypothesesDismissedHereAgain")}
                     </button>
                   )}
-                  <h3>{all.length} règles et notes</h3>
+                  <h3>{profilesText("rulesNotes", all.length)}</h3>
                   <label>
-                    Rechercher une règle
+                    {profilesText("searchRule")}
                     <input
                       type="search"
                       value={filter}
@@ -280,14 +273,14 @@ export function RuleReview({
                       className="b2 soft press"
                       onClick={() => show((n) => n + 40)}
                     >
-                      Afficher la suite
+                      {tr("showRest")}
                     </button>
                   )}
                 </>
               )
             )}
             <button type="button" className="b2 soft press" disabled={busy} onClick={read}>
-              Relire les sources
+              {profilesText("readSourcesAgain")}
             </button>
           </div>
         </Sheet>

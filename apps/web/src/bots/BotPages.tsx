@@ -1,3 +1,5 @@
+import { scheduleText } from "../i18n/messages/server.ts";
+import { botsText } from "../i18n/messages/bots.ts";
 import { tr } from "../i18n/text.ts";
 // The bots' list, the hidden ones, and a bot's profile, routines and routine: as the mockup.
 import type { Bot } from "@moonagentic/protocol";
@@ -399,7 +401,7 @@ export function BotRoutines(props: { env: BotsEnv; view: BotPageView; current: b
                     <Bzi n="clock" />
                     <span>
                       <b>{r.name}</b>
-                      <small>{r.when}</small>
+                      <small>{scheduleText(r.when)}</small>
                     </span>
                   </button>
                   <RoutineSwitch env={env} botId={bot.id} routine={r} label={r.name} />
@@ -411,7 +413,7 @@ export function BotRoutines(props: { env: BotsEnv; view: BotPageView; current: b
             <button
               className="bzra blue"
               onClick={() => {
-                askCompose(bot.id, { text: "Crée une routine : " });
+                askCompose(bot.id, { text: botsText("createRoutine") });
                 env.go({ v: "chat", botId: bot.id, ...fromOf(view) });
               }}
             >
@@ -468,7 +470,7 @@ export function BotRoutine(props: {
             </div>
             <div className="bzlab rl">{tr("scheduling")}</div>
             <div className="bzcard rl">
-              <div className="bzra">{routine.when}</div>
+              <div className="bzra">{scheduleText(routine.when)}</div>
               <div className="bzra two">
                 <span>{tr("nextRun")}</span>
                 <em>{routine.active ? nextRun(routine.next) : tr("paused")}</em>
@@ -502,7 +504,7 @@ export function BotRoutine(props: {
               <button
                 className="bzra blue"
                 onClick={() => {
-                  askCompose(bot.id, { text: `Modifie la routine « ${routine.name} » : ` });
+                  askCompose(bot.id, { text: botsText("editRoutine", routine.name) });
                   env.go({ v: "chat", botId: bot.id, ...fromOf(view) });
                 }}
               >

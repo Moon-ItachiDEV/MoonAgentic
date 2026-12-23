@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 import type { AgentInfo, Favorites } from "@moonagentic/protocol";
 import { findModel, isNeonOrchestrator } from "./default-models.ts";
 
@@ -15,8 +16,18 @@ export interface FavoriteSuggestion {
  * (`looseDefault`).
  */
 const PICKS: { role: string; test: (text: string) => boolean }[] = [
-  { role: "Coordinateur des projets", test: isNeonOrchestrator },
-  { role: "Discussions hors projet", test: (t) => /hydrogen/i.test(t) },
+  {
+    get role() {
+      return appText("projectCoordinator");
+    },
+    test: isNeonOrchestrator,
+  },
+  {
+    get role() {
+      return appText("conversationsOutsideProjects");
+    },
+    test: (t) => /hydrogen/i.test(t),
+  },
 ];
 
 /**

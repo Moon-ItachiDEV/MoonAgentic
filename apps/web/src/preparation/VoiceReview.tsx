@@ -1,3 +1,5 @@
+import { preparationText } from "../i18n/messages/preparation.ts";
+import { tr } from "../i18n/text.ts";
 import { useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
 import { mention } from "../commands.ts";
@@ -34,25 +36,25 @@ export default function VoiceReview({
       open
       title={
         mode === "guide"
-          ? "Avant de dicter"
+          ? preparationText("beforeDictate")
           : mode === "terms"
             ? bot
-              ? "Lexique du bot"
-              : "Lexique du projet"
-            : "Relire la dictée"
+              ? preparationText("botVocabulary")
+              : tr("projectLexicon")
+            : preparationText("reviewDictation")
       }
       onClose={onClose}
     >
       <div className="detail-page">
         <small>
           {supported
-            ? "Ton navigateur propose la reconnaissance vocale. Il peut envoyer l’audio à son fournisseur. MoonAgentic ne connaît pas la destination exacte et ne conserve aucun enregistrement."
-            : "La reconnaissance vocale n’est pas disponible dans ce navigateur ou sur cette connexion."}
+            ? preparationText("browserOffersSpeechRecognitionMay")
+            : preparationText("speechRecognitionNotAvailableBrowser")}
         </small>
         {mode === "review" ? (
           <>
             <label>
-              Transcription éditable
+              {preparationText("editableTranscript")}
               <textarea rows={5} value={text} onChange={(e) => setText(e.target.value)} />
             </label>
             {suggestions.map((t) => {
@@ -61,32 +63,30 @@ export default function VoiceReview({
               return (
                 <div key={t.from} className="detail-card">
                   <p>
-                    « {t.original} » → <strong>{t.target}</strong>
+                    {preparationText("quoted", t.original)} → <strong>{t.target}</strong>
                   </p>
                   <div className="detail-actions">
                     <button className="b2 soft press" onClick={() => accept(t.target)}>
-                      Remplacer
+                      {preparationText("replace")}
                     </button>
                     {t.path && !bot && (
                       <button className="b2 soft press" onClick={() => accept(mention(t.target))}>
-                        Insérer comme référence @
+                        {preparationText("insertReference")}
                       </button>
                     )}
                     <button
                       className="b2 soft press"
                       onClick={() => setRefused([...refused, t.heard])}
                     >
-                      Ignorer ce terme
+                      {preparationText("ignoreTerm")}
                     </button>
                   </div>
                 </div>
               );
             })}
-            {text !== inertSpeech(text) && (
-              <p>La commande dictée restera du texte dans le brouillon.</p>
-            )}
+            {text !== inertSpeech(text) && <p>{preparationText("dictatedCommandWillStayText")}</p>}
             <div className="detail-card">
-              <h4>Texte à insérer</h4>
+              <h4>{preparationText("textInsert")}</h4>
               <pre>{inertSpeech(text)}</pre>
             </div>
             <div className="detail-actions">
@@ -97,14 +97,14 @@ export default function VoiceReview({
                   setRefused([]);
                 }}
               >
-                Rétablir la dictée
+                {preparationText("restoreDictation")}
               </button>
               <button
                 className="b2 ink press"
                 disabled={!text.trim()}
                 onClick={() => onInsert(inertSpeech(text))}
               >
-                Insérer la dictée
+                {preparationText("insertDictation")}
               </button>
             </div>
           </>
@@ -112,21 +112,18 @@ export default function VoiceReview({
           <>
             <p>
               {bot
-                ? "La transcription peut se tromper. Avant de l’envoyer, relis-la et insère-la dans le brouillon. Pour tes termes personnels, ouvre « Ajouter » puis « Lexique du bot »."
-                : "La transcription peut se tromper. Vérifie le texte avant l’envoi. Tu peux définir tes propres termes dans « Ajouter », « Plus », puis « Lexique du projet »."}
+                ? preparationText("transcriptMayWrongBeforeSending")
+                : preparationText("transcriptMayWrongCheckText")}
             </p>
             <button className="b2 ink press" disabled={!supported} onClick={onStart}>
-              Démarrer la reconnaissance
+              {preparationText("startRecognition")}
             </button>
           </>
         ) : (
           <>
-            <p>
-              Sur cet appareil, ajoute une expression par ligne. Dès qu’un terme est enregistré, tu
-              pourras relire chaque dictée avant de l’insérer.
-            </p>
+            <p>{preparationText("deviceAddOneExpressionPer")}</p>
             <label>
-              Expression entendue = écriture souhaitée
+              {preparationText("expressionHeardDesiredSpelling")}
               <textarea
                 rows={9}
                 value={dictionary}
@@ -141,10 +138,12 @@ export default function VoiceReview({
               />
             </label>
             <small>
-              {bot
-                ? "Ce lexique est réservé à ce bot sur cet appareil."
-                : "Un chemin ne devient une référence de fichier qu’à ta demande."}{" "}
-              Efface le lexique et enregistre pour désactiver les suggestions.
+              {preparationText(
+                "clearVocabularySaveTurnSuggestions",
+                bot
+                  ? preparationText("vocabularyBelongsBotDevice")
+                  : preparationText("pathOnlyBecomesFileReference"),
+              )}
             </small>
             {errors.slice(0, 5).map((s) => (
               <p key={s}>{s}</p>
@@ -155,15 +154,15 @@ export default function VoiceReview({
               disabled={errors.length > 0}
               onClick={() => {
                 if (saveTerms(project, dictionary.trim())) onClose();
-                else setError("Stockage indisponible sur cet appareil.");
+                else setError(preparationText("storageUnavailableDevice"));
               }}
             >
-              Enregistrer le lexique
+              {preparationText("saveVocabulary")}
             </button>
           </>
         )}
         <button className="detail-link" onClick={onClose}>
-          Annuler
+          {tr("cancel")}
         </button>
       </div>
     </Sheet>

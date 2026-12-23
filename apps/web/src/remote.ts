@@ -1,4 +1,6 @@
 // How remote access is described to the user: pure, so it is easy to test.
+import { settingsText } from "./i18n/messages/settings.ts";
+import { tr } from "./i18n/text.ts";
 import type { RemoteAccess, RemoteAddress } from "@moonagentic/protocol";
 
 /** What kind of address this is, and what it means for who can read the traffic. */
@@ -11,30 +13,27 @@ export function addressText(address: RemoteAddress): {
     return {
       tone: "warn",
       label: "Tailscale Funnel",
-      detail:
-        "Funnel est actif : cette adresse répond à tout Internet, pas seulement à tes appareils. Seul le jeton protège l'accès.",
+      detail: settingsText("funnelAddressAnswersWholeInternet"),
     };
   }
   if (address.kind === "tailscale-https") {
     return {
       tone: "ok",
       label: "Tailscale (HTTPS)",
-      detail: "Chiffré, et réservé aux appareils connectés à ton réseau Tailscale.",
+      detail: settingsText("encryptedOnlyDevicesConnectedTailscale"),
     };
   }
   if (address.kind === "tailscale") {
     return {
       tone: "ok",
       label: "Tailscale",
-      detail:
-        "Réservé aux appareils connectés à ton réseau Tailscale. En HTTP simple, le navigateur refuse les notifications : préfère tailscale serve.",
+      detail: settingsText("onlyDevicesConnectedTailscaleNetwork"),
     };
   }
   return {
     tone: "warn",
-    label: "Réseau local",
-    detail:
-      "Sans chiffrement : à n'utiliser que sur un réseau de confiance, comme le Wi-Fi de la maison.",
+    label: settingsText("localNetwork"),
+    detail: settingsText("notEncryptedOnlyUseNetwork"),
   };
 }
 
@@ -50,23 +49,26 @@ export function remoteAdvice(access: RemoteAccess): { text: string; command?: st
   if (access.tailscale === "ready") {
     return {
       text: access.addresses.length
-        ? "Pour une adresse en HTTPS, lance cette commande sur cette machine, puis Actualiser :"
-        : `Tailscale est connecté${access.tailscaleName ? ` (${access.tailscaleName})` : ""}, mais MoonAgentic n'y est pas encore publié. Lance cette commande sur cette machine, puis Actualiser :`,
+        ? settingsText("httpsAddressRunCommandMachine")
+        : settingsText(
+            "tailscaleConnectedButMoonagenticIsnt",
+            access.tailscaleName ? ` (${access.tailscaleName})` : "",
+          ),
       command: serveCommand(access.port),
     };
   }
   if (access.tailscale === "stopped") {
     return {
-      text: "Tailscale est installé mais pas connecté. Ouvre Tailscale sur cette machine et connecte-toi, puis Actualiser.",
+      text: settingsText("tailscaleInstalledButNotConnected"),
     };
   }
   if (access.addresses.length) {
     return {
-      text: "Tailscale n'est pas installé sur cette machine. Avec lui, l'accès est chiffré et marche aussi hors de chez toi : https://tailscale.com/download",
+      text: settingsText("tailscaleNotInstalledMachineAccess"),
     };
   }
   return {
-    text: "MoonAgentic n'écoute que sur cette machine, et Tailscale n'y est pas installé. Installe Tailscale (https://tailscale.com/download), ou relance MoonAgentic avec --host 0.0.0.0 pour l'ouvrir au réseau local.",
+    text: settingsText("moonagenticOnlyListensMachineTailscale"),
   };
 }
 
@@ -89,15 +91,15 @@ export function deviceName(userAgent: string): string {
       ? "iPad"
       : /Android/.test(userAgent)
         ? /Mobile/.test(userAgent)
-          ? "Téléphone Android"
-          : "Tablette Android"
+          ? settingsText("androidPhone")
+          : settingsText("androidTablet")
         : /Macintosh/.test(userAgent)
           ? "Mac"
           : /Windows/.test(userAgent)
-            ? "PC Windows"
+            ? settingsText("windowsPc")
             : /Linux/.test(userAgent)
               ? "Linux"
-              : "Appareil";
+              : settingsText("device");
   const browser = /Edg\//.test(userAgent)
     ? "Edge"
     : /Firefox\/|FxiOS/.test(userAgent)
@@ -113,10 +115,10 @@ export function deviceName(userAgent: string): string {
 /** How long ago, said shortly: « à l'instant », « il y a 5 min », « il y a 3 j ». */
 export function seenAgo(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 2) return "à l'instant";
-  if (minutes < 60) return `il y a ${minutes} min`;
+  if (minutes < 2) return tr("justNow");
+  if (minutes < 60) return tr("minutesAgo", minutes);
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `il y a ${hours} h` : `il y a ${Math.floor(hours / 24)} j`;
+  return hours < 24 ? tr("hoursAgo", hours) : tr("daysAgo", Math.floor(hours / 24));
 }
 
 /**
@@ -128,11 +130,11 @@ export function installHint(userAgent: string, installed: boolean): string | nul
   if (installed) return null;
   if (/iPhone|iPad/.test(userAgent)) {
     return /CriOS|FxiOS|EdgiOS/.test(userAgent)
-      ? "Pour l'installer, ouvre cette page dans Safari, touche Partager puis « Sur l'écran d'accueil »."
-      : "Pour l'installer, touche Partager puis « Sur l'écran d'accueil ». Les notifications ne marchent sur iPhone qu'une fois l'app installée.";
+      ? settingsText("installOpenPageSafariTap")
+      : settingsText("installTapShareThenAdd");
   }
   if (/Android/.test(userAgent)) {
-    return "Pour l'installer, ouvre le menu du navigateur puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».";
+    return settingsText("installOpenBrowserMenuThen");
   }
   return null;
 }

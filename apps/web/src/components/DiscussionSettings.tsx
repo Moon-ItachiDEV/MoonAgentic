@@ -1,3 +1,5 @@
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 import type {
   AgentInfo,
@@ -26,14 +28,32 @@ import { Row, routeName, Toggle } from "./ProjectSettings.tsx";
 
 type DiscSection = "general" | "usage";
 const SECTIONS: Section<DiscSection>[] = [
-  { id: "general", label: "Général", icon: "gear" },
-  { id: "usage", label: "Utilisation", icon: "chart" },
+  {
+    id: "general",
+    get label() {
+      return tr("general");
+    },
+    icon: "gear",
+  },
+  {
+    id: "usage",
+    get label() {
+      return tr("usage");
+    },
+    icon: "chart",
+  },
 ];
 
 const ACCESS: Record<Thread["permissionMode"], string> = {
-  supervised: "Demande d'abord",
-  edits: "Éditions auto",
-  full: "Accès complet",
+  get supervised() {
+    return tr("askFirst");
+  },
+  get edits() {
+    return tr("autoEdits");
+  },
+  get full() {
+    return tr("fullAccess");
+  },
 };
 
 /** The model a thread runs, with its reflection, as a route. */
@@ -109,7 +129,7 @@ function DiscussionWindow(props: Props) {
     <SettingsWindow
       open={props.open}
       onClose={props.onClose}
-      title={loose ? "Paramètres de la discussion" : "Paramètres du fil"}
+      title={loose ? tr("chatSettings") : tr("threadSettings")}
       sections={SECTIONS}
       section={section}
       onSection={setSection}
@@ -117,14 +137,14 @@ function DiscussionWindow(props: Props) {
     >
       {section === "general" ? (
         <>
-          <h2>Général</h2>
-          <Row label="Nom">
+          <h2>{tr("general")}</h2>
+          <Row label={settingsText("name")}>
             <TitleField thread={thread} loose={loose} />
           </Row>
-          <h4>Modèles</h4>
-          <Row label={loose ? "Cette discussion" : "Ce fil"}>
+          <h4>{settingsText("models")}</h4>
+          <Row label={loose ? settingsText("conversation") : settingsText("thread")}>
             <ModelChip
-              label={loose ? "Cette discussion" : "Ce fil"}
+              label={loose ? settingsText("conversation") : settingsText("thread")}
               agents={agents}
               favorites={props.favorites}
               value={routeOf(thread, agents)}
@@ -133,25 +153,25 @@ function DiscussionWindow(props: Props) {
             />
           </Row>
           {loose && (
-            <Row label="Nouvelles discussions">
+            <Row label={settingsText("newConversations")}>
               <ModelChip
-                label="Nouvelles discussions"
+                label={settingsText("newConversations")}
                 agents={agents}
                 favorites={props.favorites}
                 value={looseRoute(agents, props.settings)}
-                unset="Par défaut"
+                unset={tr("byDefault")}
                 onChange={(route) => setLooseModel(route)}
               />
             </Row>
           )}
           <div className="pphr" />
-          <Row label="Accès">
+          <Row label={tr("access")}>
             <AccessChip thread={thread} />
           </Row>
-          <Row label="Épinglée">
+          <Row label={settingsText("pinned")}>
             <Toggle
               on={!!thread.pinned}
-              label="Épingler"
+              label={tr("pin")}
               onChange={(pinned) =>
                 connection.send({ type: "thread.setPinned", threadId: thread.id, pinned })
               }
@@ -160,13 +180,13 @@ function DiscussionWindow(props: Props) {
           {loose && props.projects.length > 0 && (
             <>
               <div className="pphr" />
-              <Row label="Déplacer vers un projet">
+              <Row label={tr("moveProject")}>
                 <MoveChip thread={thread} projects={props.projects} />
               </Row>
             </>
           )}
-          <h4>Zone de danger</h4>
-          <Row label={loose ? "Supprimer la discussion" : "Supprimer le fil"}>
+          <h4>{settingsText("dangerZone")}</h4>
+          <Row label={loose ? settingsText("deleteConversation") : settingsText("deleteThread")}>
             <button
               type="button"
               className="ppbt red"
@@ -176,13 +196,13 @@ function DiscussionWindow(props: Props) {
               }}
             >
               <I n="x" s={14} />
-              Supprimer
+              {tr("removeForever")}
             </button>
           </Row>
         </>
       ) : (
         <>
-          <h2>Utilisation</h2>
+          <h2>{tr("usage")}</h2>
           <UsageStats thread={thread} items={props.items} />
         </>
       )}
@@ -222,8 +242,8 @@ function UsageStats(props: { thread: Thread; items: Item[] | undefined }) {
       )}
       {share !== undefined && (
         <div>
-          <b>{share} %</b>
-          <span>Contexte utilisé</span>
+          <b>{tr("percent", share)}</b>
+          <span>{settingsText("contextUsed")}</span>
         </div>
       )}
       {cost && (
@@ -235,7 +255,7 @@ function UsageStats(props: { thread: Thread; items: Item[] | undefined }) {
               maximumFractionDigits: 2,
             })}
           </b>
-          <span>Coût</span>
+          <span>{settingsText("cost")}</span>
         </div>
       )}
     </div>
@@ -255,7 +275,7 @@ function TitleField(props: { thread: Thread; loose: boolean }) {
   return (
     <label className="ppnm wide">
       <input
-        aria-label={props.loose ? "Nom de la discussion" : "Nom du fil"}
+        aria-label={props.loose ? tr("chatName") : tr("threadName")}
         value={title}
         maxLength={200}
         autoComplete="off"
@@ -327,7 +347,7 @@ function AccessChip({ thread }: { thread: Thread }) {
     permissionMode !== thread.permissionMode &&
     connection.send({ type: "thread.setPermissionMode", threadId: thread.id, permissionMode });
   return (
-    <ChipMenu label="Accès" shown={ACCESS[thread.permissionMode]}>
+    <ChipMenu label={tr("access")} shown={ACCESS[thread.permissionMode]}>
       {(close) =>
         (["supervised", "edits", "full"] as const).map((mode) => (
           <button
@@ -351,7 +371,7 @@ function AccessChip({ thread }: { thread: Thread }) {
 
 function MoveChip({ thread, projects }: { thread: Thread; projects: Project[] }) {
   return (
-    <ChipMenu label="Déplacer vers un projet" shown="Choisir">
+    <ChipMenu label={tr("moveProject")} shown={settingsText("choose")}>
       {(close) =>
         projects.map((p) => (
           <button
@@ -453,7 +473,7 @@ function DiscussionMenu(props: Props) {
             aria-pressed={all}
             onClick={() => setAll((on) => !on)}
           >
-            {all ? "Favoris" : "Tous"}
+            {all ? tr("favorites") : tr("all")}
           </button>
         )}
       </div>
@@ -465,7 +485,7 @@ function DiscussionMenu(props: Props) {
   if (page === "this") {
     body = (
       <>
-        {head(loose ? "Cette discussion" : "Ce fil")}
+        {head(loose ? settingsText("conversation") : settingsText("thread"))}
         <ModelLines
           agents={agents}
           favorites={props.favorites}
@@ -481,7 +501,7 @@ function DiscussionMenu(props: Props) {
   } else if (page === "new") {
     body = (
       <>
-        {head("Nouvelles discussions")}
+        {head(settingsText("newConversations"))}
         <ModelLines
           agents={agents}
           favorites={props.favorites}
@@ -497,7 +517,7 @@ function DiscussionMenu(props: Props) {
   } else if (page === "access") {
     body = (
       <>
-        {head("Accès")}
+        {head(tr("access"))}
         {(["supervised", "edits", "full"] as const).map((mode) => (
           <button
             key={mode}
@@ -523,7 +543,7 @@ function DiscussionMenu(props: Props) {
   } else if (page === "move") {
     body = (
       <>
-        {head("Déplacer vers")}
+        {head(tr("moveTo"))}
         {props.projects.map((p) => (
           <button
             key={p.id}
@@ -546,7 +566,7 @@ function DiscussionMenu(props: Props) {
     body = (
       <>
         {line({
-          label: loose ? "Cette discussion" : "Ce fil",
+          label: loose ? settingsText("conversation") : settingsText("thread"),
           icon: "bubble",
           sub: routeText(agents, routeOf(thread, agents)),
           more: true,
@@ -555,14 +575,14 @@ function DiscussionMenu(props: Props) {
         })}
         {loose &&
           line({
-            label: "Nouvelles discussions",
+            label: settingsText("newConversations"),
             icon: "plus",
-            sub: routeText(agents, loosePick) ?? "Par défaut",
+            sub: routeText(agents, loosePick) ?? tr("byDefault"),
             more: true,
             run: () => go("new"),
           })}
         {line({
-          label: "Accès",
+          label: tr("access"),
           icon: "hand",
           sub: ACCESS[thread.permissionMode],
           more: true,
@@ -570,7 +590,7 @@ function DiscussionMenu(props: Props) {
         })}
         <hr />
         {line({
-          label: "Épinglée",
+          label: settingsText("pinned"),
           icon: "star",
           right: (
             <span className="tog pjtg" role="switch" aria-checked={!!thread.pinned} aria-hidden />
@@ -585,7 +605,7 @@ function DiscussionMenu(props: Props) {
         {loose &&
           props.projects.length > 0 &&
           line({
-            label: "Déplacer vers un projet",
+            label: tr("moveProject"),
             icon: "folder",
             more: true,
             run: () => go("move"),
@@ -596,8 +616,8 @@ function DiscussionMenu(props: Props) {
             <span className="ddi">
               <I n="gauge" s={20} />
             </span>
-            <span className="ddt">Contexte utilisé</span>
-            <span className="pjv">{share} %</span>
+            <span className="ddt">{settingsText("contextUsed")}</span>
+            <span className="pjv">{tr("percent", share)}</span>
           </div>
         )}
         {messages !== undefined && (
@@ -611,7 +631,7 @@ function DiscussionMenu(props: Props) {
         )}
         <hr />
         {line({
-          label: loose ? "Supprimer la discussion" : "Supprimer le fil",
+          label: loose ? settingsText("deleteConversation") : settingsText("deleteThread"),
           icon: "x",
           danger: true,
           run: () => {
@@ -626,7 +646,7 @@ function DiscussionMenu(props: Props) {
   return (
     <Dropdown
       anchor={props.anchor}
-      label={loose ? "Paramètres de la discussion" : "Paramètres du fil"}
+      label={loose ? tr("chatSettings") : tr("threadSettings")}
       className={`pjm big dsm${shown.leaving ? " out" : ""}`}
       onClose={props.onClose}
     >

@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { tr } from "../i18n/text.ts";
 import type { AgentInfo, Favorites } from "@moonagentic/protocol";
 import { useRef, useState } from "react";
 import { effortName, effortOf } from "../effort.ts";
@@ -82,7 +84,7 @@ export function ModelChip(props: {
       aria-pressed={all}
       onClick={() => setAll((on) => !on)}
     >
-      {all ? "Favoris" : "Tous"}
+      {all ? tr("favorites") : tr("all")}
     </button>
   );
 
@@ -120,8 +122,8 @@ export function ModelChip(props: {
       <div className="sbody">
         {props.clear && <div className="ins">{line("", props.clear, !value, clear)}</div>}
         {favoritesOnly ? (
-          <div role="radiogroup" aria-label="Favoris">
-            <div className="gl2">Favoris</div>
+          <div role="radiogroup" aria-label={tr("favorites")}>
+            <div className="gl2">{tr("favorites")}</div>
             <div className="ins">
               {options.map((o) => line(o.value, o.label, o.value === current, () => pickModel(o)))}
             </div>
@@ -139,8 +141,8 @@ export function ModelChip(props: {
           ))
         )}
         {effort && (
-          <div role="radiogroup" aria-label="Réflexion">
-            <div className="gl2">Réflexion</div>
+          <div role="radiogroup" aria-label={tr("thinking")}>
+            <div className="gl2">{tr("thinking")}</div>
             <div className="ins">
               {effort.setting.choices.map((c, i) =>
                 line(c.id, effortName(effort.setting, i), c.id === effort.value, () =>
@@ -162,7 +164,7 @@ export function ModelChip(props: {
           type="button"
           className="it"
           aria-haspopup="dialog"
-          aria-label={`${props.label} : ${text}`}
+          aria-label={tr("labelled", props.label, text)}
           disabled={props.disabled}
           onClick={() => setOpen(true)}
         >
@@ -180,7 +182,9 @@ export function ModelChip(props: {
           className="ppch"
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label={`${props.label} : ${text}${effort ? `, réflexion ${effort.name}` : ""}`}
+          aria-label={
+            tr("labelled", props.label, text) + (effort ? appText("thinking2", effort.name) : "")
+          }
           disabled={props.disabled}
           onClick={() => setOpen((on) => !on)}
         >
@@ -256,8 +260,8 @@ export function ModelLines(props: {
         </>
       )}
       {favoritesOnly ? (
-        <div role="radiogroup" aria-label="Favoris">
-          <div className="ddh">Favoris</div>
+        <div role="radiogroup" aria-label={tr("favorites")}>
+          <div className="ddh">{tr("favorites")}</div>
           {options.map((o) => (
             <button
               key={o.value}
@@ -292,9 +296,9 @@ export function ModelLines(props: {
         ))
       )}
       {effort && (
-        <div role="radiogroup" aria-label="Réflexion">
+        <div role="radiogroup" aria-label={tr("thinking")}>
           <hr />
-          <div className="ddh">Réflexion</div>
+          <div className="ddh">{tr("thinking")}</div>
           {effort.setting.choices.map((c, i) => (
             <button
               key={c.id}

@@ -1,3 +1,4 @@
+import { backupText } from "../i18n/messages/backup.ts";
 import { zip, type ZipFile } from "../data-export.ts";
 import { hash } from "../preparation/file-store.ts";
 import { mask, scan } from "../sharing/mask.ts";
@@ -33,7 +34,7 @@ function parse(bytes: Uint8Array): unknown {
   try {
     return JSON.parse(decode(bytes));
   } catch {
-    throw new Error("Index ou inventaire illisible.");
+    throw new Error(backupText("indexInventoryCantRead"));
   }
 }
 export function privateCopy(text: string, ownToken?: string | null) {
@@ -54,10 +55,7 @@ export async function makeBackup(
   signal?: AbortSignal,
   token?: string | null,
 ) {
-  check(
-    copies.length > 0 && copies.length <= MAX_THREADS,
-    "Une sauvegarde peut contenir de 1 à 2 000 fils.",
-  );
+  check(copies.length > 0 && copies.length <= MAX_THREADS, backupText("backupCanHold12"));
   const files: ZipFile[] = [];
   const entries: { file: string; group?: number }[] = [];
   let size = 0;
@@ -68,7 +66,7 @@ export async function makeBackup(
     check(version === 1 || validGroup(c.group));
     const next = file(path, privateCopy(c.text, token));
     size += next.data.length;
-    check(size < MAX_ARCHIVE, "Cette sauvegarde dépasse 64 Mio.");
+    check(size < MAX_ARCHIVE, backupText("backupLargerThan64Mib"));
     files.push(next);
     entries.push({ file: path, ...(version > 1 ? { group: c.group } : {}) });
   }
@@ -84,7 +82,7 @@ export async function makeBackup(
     ...files,
     file(inventory, JSON.stringify({ format: "MoonAgentic", version, files: manifest }, null, 2)),
   ]);
-  check(bytes.length <= MAX_ARCHIVE, "Cette sauvegarde dépasse 64 Mio.");
+  check(bytes.length <= MAX_ARCHIVE, backupText("backupLargerThan64Mib"));
   return { bytes, digest: await fingerprint(bytes) };
 }
 /** A version describes the data actually included. Older Markdown exports have only
@@ -98,14 +96,14 @@ export async function inspectBackup(
   const files = await readZip(bytes, signal);
   const manifest = files.get(inventory),
     list = files.get(index);
-  check(list, "Index fils.json absent.");
+  check(list, backupText("filsJsonIndexMissing"));
   let version: Library["version"] = 0;
   if (manifest) {
     const m = parse(manifest);
     check(record(m) && m.format === "MoonAgentic" && Array.isArray(m.files));
     check(
       m.version === 1 || m.version === 2 || m.version === 3,
-      "Version de sauvegarde inconnue. Utilise une version compatible de MoonAgentic.",
+      backupText("unknownBackupVersionUseCompatible"),
     );
     version = m.version;
     files.delete(inventory);
@@ -130,16 +128,13 @@ export async function inspectBackup(
         changed.push(entry.path);
     }
     changed.push(...pending);
-    check(
-      !changed.length,
-      "Fichiers absents, modifiés ou supplémentaires (SHA-256) · " + changed.join(" · "),
-    );
+    check(!changed.length, backupText("missingChangedExtraFilesSha") + changed.join(" · "));
   }
   const digest = await fingerprint(bytes);
   if (expected)
     check(
       digest === expected.trim().toLowerCase(),
-      "L’empreinte globale diffère. Aucune copie ouverte.",
+      backupText("overallFingerprintDifferentNoCopy"),
     );
   const raw = parse(list);
   const entries =
@@ -149,13 +144,13 @@ export async function inspectBackup(
       entries.length >= 1 &&
       entries.length <= MAX_THREADS &&
       entries.length + 1 === files.size,
-    "L’index ne correspond pas au contenu du ZIP.",
+    backupText("indexDoesNotMatchContents"),
   );
   let theme: Theme | undefined;
   if (version === 3) {
     check(
       record(raw) && (raw.theme === "dark" || raw.theme === "light" || raw.theme === "system"),
-      "Thème de la sauvegarde invalide.",
+      backupText("invalidBackupTheme"),
     );
     theme = raw.theme;
   }
@@ -169,11 +164,11 @@ export async function inspectBackup(
     check(record(entry) && typeof entry.file === "string" && entry.file.endsWith(".md"));
     check(!version || entry.file === "discussion-" + (i + 1) + ".md");
     const data = files.get(entry.file);
-    check(data, "Discussion absente ou répétée.");
+    check(data, backupText("missingRepeatedConversation"));
     files.delete(entry.file);
     const text = decode(data);
     if (version >= 2) {
-      check(validGroup(entry.group), "Référence de projet incohérente.");
+      check(validGroup(entry.group), backupText("inconsistentProjectReference"));
       copies.push({ text, group: entry.group });
     } else copies.push({ text });
   }

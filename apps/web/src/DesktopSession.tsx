@@ -1,3 +1,5 @@
+import { appText } from "./i18n/messages/app.ts";
+import { tr } from "./i18n/text.ts";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocale } from "./i18n/locale.ts";
 import { routeOfPath } from "./router.ts";
@@ -147,14 +149,14 @@ export function DesktopSession({
             en ? (
               "Window sleeping"
             ) : (
-              "Fenêtre en veille"
+              appText("windowAsleep")
             )
           ) : access === "offline" ? (
             <div>
               <p>
                 {en
                   ? "Server unavailable. Check the connection before resuming."
-                  : "Serveur indisponible. Vérifie la connexion avant de reprendre."}
+                  : appText("serverUnavailableCheckConnectionBefore")}
               </p>
               <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 12 }}>
                 <button
@@ -162,17 +164,17 @@ export function DesktopSession({
                   className="b2 ink press"
                   onClick={() => connection.desktopResume()}
                 >
-                  {en ? "Retry" : "Réessayer"}
+                  {en ? "Retry" : tr("retry")}
                 </button>
                 <a className="b2 soft press" href="/lecture.html">
-                  {en ? "Offline reader" : "Liseuse hors ligne"}
+                  {en ? "Offline reader" : appText("offlineReader")}
                 </a>
               </div>
             </div>
           ) : en ? (
-            "Checking access…"
+            appText("checkingAccess")
           ) : (
-            "Vérification des accès…"
+            appText("checkingAccess2")
           )}
         </div>
       )}

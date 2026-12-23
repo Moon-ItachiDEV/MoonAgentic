@@ -1,3 +1,5 @@
+import { profilesText } from "../i18n/messages/profiles.ts";
+import { tr } from "../i18n/text.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, McpServerInfo, Project } from "@moonagentic/protocol";
 import { useState, useMemo } from "react";
@@ -46,13 +48,17 @@ export function Matrix({
       open
       tall
       onClose={onClose}
-      title="Matrice des accès MCP"
-      sub={draft ? "Avant et après le changement" : "Consultation sans connexion externe"}
+      title={tr("mcpAccess")}
+      sub={
+        draft
+          ? profilesText("beforeAfterChange")
+          : profilesText("viewedWithoutAnyExternalConnection")
+      }
     >
       <div className="detail-page">
         {servers.length > 1 && (
           <label>
-            Connecteur
+            {profilesText("connector")}
             <select value={id} onChange={(e) => choose(e.target.value)}>
               {servers.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -67,106 +73,100 @@ export function Matrix({
             <h3>
               {server.name} · {server.transport.toUpperCase()}
             </h3>
-            <p>
-              Connexion actuelle inconnue. La portée indique ce que le serveur propose aux nouvelles
-              sessions. Les projets verrouillés restent masqués.
-            </p>
+            <p>{profilesText("currentConnectionUnknownScopeShows")}</p>
             {server.transport === "http" && (
-              <p>La réception dépend aussi de la prise en charge HTTP par l’agent.</p>
+              <p>{profilesText("whetherReceivedAlsoDependsAgents")}</p>
             )}
             <p>
-              Entrées de connexion ·{" "}
-              {server.secretNames.length
-                ? server.secretNames.map((k) => k + " = ••••").join(", ")
-                : "aucun secret déclaré"}
+              {profilesText(
+                "connectionInputs",
+                server.secretNames.length
+                  ? server.secretNames.map((k) => k + " = ••••").join(", ")
+                  : profilesText("noDeclaredSecret"),
+              )}
             </p>
-            {seen?.failedAt && <p>Échec de vérification le {when(seen.failedAt)}.</p>}
+            {seen?.failedAt && <p>{profilesText("checkFailed", when(seen.failedAt))}</p>}
             {seen?.at ? (
               <details className="detail-card" open>
                 <summary>
-                  Dernière liste · {seen.tools.length} outils · {when(seen.at)}
+                  {profilesText("latestListTools", seen.tools.length, when(seen.at))}
                 </summary>
                 {seen.tools.map((tool, i) => (
                   <p key={i}>
                     <strong>{tool.name}</strong> ·{" "}
                     {tool.inputs?.length
-                      ? "champs annoncés · " + tool.inputs.join(", ")
-                      : "entrées non précisées"}
+                      ? profilesText("announcedFields") + tool.inputs.join(", ")
+                      : profilesText("inputsNotSpecified")}
                   </p>
                 ))}
-                <small>
-                  La même règle de distribution s’applique à tous les outils de ce connecteur.
-                  Aucune valeur d’argument transmise ici.
-                </small>
+                <small>{profilesText("sameDistributionRuleAppliesAll")}</small>
               </details>
             ) : (
-              <p>
-                Outils inconnus. La vérification active se lance séparément dans la fiche du
-                connecteur.
-              </p>
+              <p>{profilesText("unknownToolsActiveCheckRun")}</p>
             )}
             {draft && (
               <>
                 <h4>
-                  {rows.filter((r) => r.change > 0).length} accès ajoutés ·{" "}
-                  {rows.filter((r) => r.change < 0).length} retirés
+                  {profilesText(
+                    "accessesAddedRemoved",
+                    rows.filter((r) => r.change > 0).length,
+                    rows.filter((r) => r.change < 0).length,
+                  )}
                 </h4>
-                <p>
-                  Pour revenir à la portée précédente, utilise « Préparer le retour » dans cette
-                  fiche avant de la fermer. Les sessions déjà ouvertes conservent leurs connexions.
-                </p>
+                <p>{profilesText("goBackPreviousScopeUse")}</p>
                 <label className="check-line">
                   <input
                     type="checkbox"
                     checked={changesOnly}
                     onChange={(e) => filter(e.target.checked)}
                   />
-                  Seulement les changements
+                  {profilesText("changesOnly")}
                 </label>
               </>
             )}
             <label>
-              Projet ou agent
+              {profilesText("projectAgent")}
               <input type="search" value={q} onChange={(e) => search(e.target.value)} />
             </label>
-            <small>{found.length} lignes · fils et revues</small>
+            <small>{profilesText("rowsThreadsReviews", found.length)}</small>
             {found.slice(0, count).map((row, i) => (
               <details className="detail-card" key={i}>
                 <summary>
-                  {row.project} × {row.agent} · {row.review ? "revue" : "fil"} ·{" "}
+                  {row.project} × {row.agent} ·{" "}
+                  {row.review ? profilesText("review") : profilesText("thread")} ·{" "}
                   {row.change > 0
-                    ? "gain"
+                    ? profilesText("gains")
                     : row.change < 0
-                      ? "retrait"
+                      ? profilesText("loses")
                       : row.next.allowed
-                        ? "prévu"
-                        : "exclu"}
+                        ? profilesText("planned")
+                        : profilesText("excludedRow")}
                 </summary>
-                {draft && <p>Avant · {row.prev.reason}</p>}
+                {draft && <p>{profilesText("before", row.prev.reason)}</p>}
                 <p>
-                  {draft ? "Après · " : ""}
+                  {draft ? profilesText("after") : ""}
                   {row.next.reason}
                 </p>
-                {!row.available && <p>Agent indisponible sur cette machine.</p>}
+                {!row.available && <p>{profilesText("agentUnavailableMachine")}</p>}
               </details>
             ))}
             {found.length > count && (
               <button type="button" className="b2 soft press" onClick={() => more(count + 50)}>
-                Afficher la suite
+                {tr("showRest")}
               </button>
             )}
           </>
         ) : (
-          <p>Connecteur indisponible.</p>
+          <p>{profilesText("connectorUnavailable")}</p>
         )}
         {error && <p role="alert">{error}</p>}
         {apply && server && (
           <button type="button" className="b2 ink press" disabled={busy} onClick={apply}>
-            Appliquer cette portée
+            {profilesText("applyScope")}
           </button>
         )}
         <button type="button" className="b2 soft press" disabled={busy} onClick={onClose}>
-          Retour
+          {tr("back")}
         </button>
       </div>
     </Sheet>

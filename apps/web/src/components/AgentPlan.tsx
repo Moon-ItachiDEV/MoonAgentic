@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import type { PlanEntry } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { fillComposer } from "../composer-fill.ts";
@@ -47,28 +48,26 @@ export function AgentPlan({
   if (!total) return null;
 
   return (
-    <div className="plan ap" role="group" aria-label={title ? `Plan : ${title}` : "Plan"}>
+    <div className="plan ap" role="group" aria-label={title ? appText("plan", title) : "Plan"}>
       <span className="vh" role="status">
         {live
-          ? `En cours · ${Math.min(done + 1, total)} sur ${total}`
+          ? appText("progress", Math.min(done + 1, total), total)
           : over
-            ? `Terminé · ${total} sur ${total}`
-            : `Arrêté · étape ${stopAt + 1} sur ${total}`}
+            ? appText("done", total, total)
+            : appText("stoppedStep", stopAt + 1, total)}
       </span>
       {!open && (
         <button
           type="button"
           className="stp d fold"
           aria-expanded={false}
-          title="Voir le plan"
+          title={appText("viewPlan")}
           onClick={() => setOpen(true)}
         >
           <i>
             <I n="check" s={15} />
           </i>
-          <span>
-            Terminé · {total} sur {total}
-          </span>
+          <span>{appText("done", total, total)}</span>
           {spent !== undefined && <span className="tm">{duration(spent)}</span>}
         </button>
       )}
@@ -118,10 +117,10 @@ export function AgentPlan({
                   type="button"
                   className="tg"
                   onClick={() =>
-                    fillComposer(threadId, `Reprends le plan à l'étape ${i + 1} : ${entry.content}`)
+                    fillComposer(threadId, appText("resumePlanStep", i + 1, entry.content))
                   }
                 >
-                  Reprendre ici
+                  {appText("resumeHere")}
                 </button>
               ) : took !== undefined ? (
                 <span className="tm">{duration(took)}</span>
@@ -133,7 +132,7 @@ export function AgentPlan({
         })}
       {open && folded && (
         <button type="button" className="apf" onClick={() => setOpen(false)}>
-          Replier
+          {appText("collapse")}
         </button>
       )}
     </div>

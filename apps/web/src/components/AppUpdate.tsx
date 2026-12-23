@@ -1,3 +1,4 @@
+import { updatesText, updatesCount } from "../i18n/messages/updates.ts";
 import { tr } from "../i18n/text.ts";
 import { region, stamp } from "../i18n/locale.ts";
 import { reducedMotion } from "../access/reading.ts";
@@ -92,11 +93,11 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
   const later = () => {
     const at = new Date(time).getTime();
     if (!Number.isFinite(at) || at <= Date.now() || at > Date.now() + 30 * 86400000) {
-      warn("Choisis un créneau futur dans les trente prochains jours.");
+      warn(updatesText("chooseTimeSlotWithinNext"));
       return;
     }
     if (!connection.send({ type: "app.install", when: "idle", notBefore: at, version: u.version }))
-      warn("Demande non transmise. Vérifie la connexion.");
+      warn(updatesText("requestNotSentCheckConnection"));
   };
   return (
     <section className="restart-check" aria-label={tr("beforeRestart")}>
@@ -109,20 +110,19 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
       {active > 0 && <p>{tr("restartInterrupts")}</p>}
       {u.install?.notBefore && u.install.until ? (
         <p>
-          Créneau local · {stamp(u.install.notBefore)} –{" "}
-          {new Date(u.install.until).toLocaleTimeString(region())}. Le serveur attend la fin des
-          travaux.
+          {updatesText(
+            "localTimeSlotServerWaits",
+            stamp(u.install.notBefore),
+            new Date(u.install.until).toLocaleTimeString(region()),
+          )}
         </p>
       ) : (
         !u.install && (
           <details>
-            <summary>Choisir un créneau</summary>
-            <p>
-              Heure de cet appareil. L’application attend une heure au plus que les travaux se
-              terminent. Si elle est fermée, le créneau est annulé.
-            </p>
+            <summary>{updatesText("chooseTimeSlot")}</summary>
+            <p>{updatesText("timeDeviceAppWaitsOne")}</p>
             <label>
-              Début du créneau
+              {updatesText("startTimeSlot")}
               <input
                 type="datetime-local"
                 value={time}
@@ -134,7 +134,7 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
             </label>
             {error && <p role="alert">{error}</p>}
             <button className="b2 soft press" disabled={!time} onClick={later}>
-              Installer à cette heure si disponible
+              {updatesText("installTimeIfAvailable")}
             </button>
           </details>
         )
@@ -168,7 +168,8 @@ function Notes(props: { limit?: number; notes: UpdateNote[]; all: boolean; onAll
   return (
     <>
       <div className="usec">
-        Nouveautés<span className="n">{notes.length}</span>
+        {updatesText("whatsNew")}
+        <span className="n">{notes.length}</span>
       </div>
       <div className={`ulist${all && more > 0 ? " fade" : ""}`} role="list">
         {shown.map((n, i) => (
@@ -189,7 +190,7 @@ function Notes(props: { limit?: number; notes: UpdateNote[]; all: boolean; onAll
             style={{ "--i": limit } as React.CSSProperties}
             onClick={props.onAll}
           >
-            {more} de plus
+            {updatesText("more", more)}
             <I n="down" s={14} />
           </button>
         )}
@@ -215,7 +216,7 @@ function Steps(props: { app: AppInfo; connected: boolean }) {
   if (since.current.key !== now) since.current = { key: now, at: Date.now() };
   return (
     <>
-      <div className="usec">Installation</div>
+      <div className="usec">{updatesText("installing2")}</div>
       <div className="ulist" role="list">
         {steps.map((s, i) => (
           <div
@@ -244,7 +245,8 @@ function StepBar(props: { app: AppInfo; connected: boolean }) {
     steps.findIndex((s) => s.state === "now"),
   );
   const before = useRef(new Set(steps.filter((s) => s.state === "done").map((s) => s.key)));
-  const doing = ["", "Sauvegarde de la base", "Remplacement de l'app", "Reconnexion"][at] ?? "";
+  const doing =
+    ["", updatesText("databaseBackup"), updatesText("replacingApp"), tr("reconnecting")][at] ?? "";
   return (
     <div className="usegs" role="status">
       <div className="l">
@@ -282,7 +284,7 @@ function Download({ app }: { app: AppInfo }) {
   return (
     <div className="uprog">
       <div className="l">
-        <b>{percent} %</b>
+        <b>{tr("percent", percent)}</b>
         {size !== undefined && (
           <span className="mono">
             {formatSize(progress * size)} / {formatSize(size)}
@@ -294,7 +296,7 @@ function Download({ app }: { app: AppInfo }) {
       <div
         className="ubar"
         role="progressbar"
-        aria-label="Téléchargement"
+        aria-label={updatesText("downloading")}
         aria-valuenow={percent}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -319,7 +321,7 @@ function Copy(props: { text: string }) {
       }}
     >
       <I n={done ? "check" : "copies"} s={16} />
-      {done ? "Copiée" : "Copier la commande"}
+      {done ? updatesText("copied") : updatesText("copyCommand")}
     </button>
   );
 }
@@ -486,42 +488,42 @@ function Card(props: {
   const notes = memo?.notes ?? u.notes ?? [];
   const title =
     look === "installing"
-      ? "Installation"
+      ? updatesText("installing2")
       : look === "done"
-        ? "Mise à jour installée"
+        ? updatesText("updateInstalled")
         : look === "git"
-          ? "Nouvelle version sur main"
-          : "Mise à jour";
+          ? updatesText("newVersionMain")
+          : tr("update");
   const working = look === "waiting" ? (u.working ?? 0) : props.running;
   const pill =
     look === "downloading" ? (
-      <span className="upill live">Téléchargement</span>
+      <span className="upill live">{updatesText("downloading")}</span>
     ) : look === "installing" ? (
       <span className="upill live">
         <Glyph />
-        En cours
+        {tr("ongoing")}
       </span>
     ) : look === "done" ? (
-      <span className="upill ok">Installée</span>
+      <span className="upill ok">{updatesText("installed")}</span>
     ) : look === "failed" ? (
-      <span className="upill err">Échec</span>
+      <span className="upill err">{tr("failure")}</span>
     ) : look === "git" ? (
       <span className="upill">main</span>
     ) : look === "mac" ? (
-      <span className="upill">Sortie</span>
+      <span className="upill">{updatesText("released")}</span>
     ) : working > 0 ? (
       <span className="upill">
         <Glyph />
         {workingLine(working)}
       </span>
     ) : (
-      <span className="upill">{look === "waiting" ? "En attente" : "Prête"}</span>
+      <span className="upill">{look === "waiting" ? tr("pending") : updatesText("ready")}</span>
     );
   const dot = <span className="dot" />;
   const meta =
     look === "installing" && u.install ? (
       <>
-        Demandée {u.install.by}
+        {updatesText("requested", u.install.by)}
         {dot}
         {seenAgo(u.install.at, Date.now())}
       </>
@@ -531,7 +533,7 @@ function Card(props: {
         {notes.length > 0 && (
           <>
             {dot}
-            {notes.length} PR fusionnée{notes.length > 1 ? "s" : ""}
+            {updatesCount("mergedPrs", notes.length, notes.length)}
           </>
         )}
       </>
@@ -550,22 +552,22 @@ function Card(props: {
     look === "git" ? (
       <>
         <b>{u.behind ?? 0}</b>
-        <small>commit{(u.behind ?? 0) > 1 ? "s" : ""} à récupérer</small>
+        <small>{updatesCount("commitsWaiting", u.behind ?? 0)}</small>
       </>
     ) : look === "done" ? (
       <>
         <b>{version}</b>
-        <small>était {memo!.from}</small>
+        <small>{updatesText("was", memo!.from)}</small>
       </>
     ) : (
       <>
         <Version from={app.version} to={version} />
-        <small>actuelle {app.version}</small>
+        <small>{updatesText("current", app.version)}</small>
       </>
     );
   const later = (
     <button className="ulink" onClick={props.onClose}>
-      Plus tard
+      {updatesText("later")}
     </button>
   );
   const foot =
@@ -576,18 +578,18 @@ function Card(props: {
     ) : look === "waiting" ? (
       <>
         <button className="ulink" onClick={() => send({ type: "app.cancel" })}>
-          Annuler
+          {tr("cancel")}
         </button>
         <span className="sp" />
         <button className="b2 ink press" onClick={interrupt}>
-          {approving ? "Confirmer l’arrêt" : "Installer maintenant"}
+          {approving ? updatesText("confirmShutdown") : updatesText("installNow")}
         </button>
       </>
     ) : look === "done" ? (
       <>
         <span className="sp" />
         <button className="b2 ink press" onClick={props.onClose}>
-          Continuer
+          {updatesText("continue")}
         </button>
       </>
     ) : look === "failed" ? (
@@ -596,7 +598,7 @@ function Card(props: {
         <span className="sp" />
         <button className="b2 ink press" onClick={() => send({ type: "app.check" })}>
           <I n="refresh" s={16} />
-          Réessayer
+          {tr("retry")}
         </button>
       </>
     ) : look === "git" ? (
@@ -612,7 +614,7 @@ function Card(props: {
         {u.url && (
           <a className="b2 ink press" href={u.url} target="_blank" rel="noopener noreferrer">
             <I n="ext" s={16} />
-            Télécharger le .dmg
+            {updatesText("downloadDmg")}
           </a>
         )}
       </>
@@ -620,14 +622,14 @@ function Card(props: {
       <>
         <button className="ulink" onClick={interrupt}>
           <I n="bolt" s={15} />
-          {approving ? "Confirmer l’arrêt" : "Maintenant"}
+          {approving ? updatesText("confirmShutdown") : updatesText("now")}
         </button>
         <span className="sp" />
         <button
           className="b2 ink press"
           onClick={() => send({ type: "app.install", when: "idle", version: u.version })}
         >
-          Quand rien ne tourne
+          {updatesText("whenNothingRunning")}
         </button>
       </>
     ) : (
@@ -638,7 +640,7 @@ function Card(props: {
           className="b2 ink press"
           onClick={() => send({ type: "app.install", when: "idle", version: u.version })}
         >
-          Installer
+          {updatesText("install")}
         </button>
       </>
     );
@@ -713,7 +715,7 @@ function Card(props: {
             {pill}
           </span>
           {look !== "installing" && (
-            <button className="ux press" aria-label="Fermer" onClick={props.onClose}>
+            <button className="ux press" aria-label={tr("close")} onClick={props.onClose}>
               <I n="x" s={17} />
             </button>
           )}
@@ -835,10 +837,10 @@ export function AppUpdateHost() {
       onClose={close}
       label={
         overlay
-          ? `Installation de MoonAgentic ${shown.update.version ?? ""}`
+          ? updatesText("installingMoonagentic", shown.update.version ?? "")
           : done
-            ? `MoonAgentic ${memo?.version ?? ""} installée`
-            : `Mise à jour ${shown.update.version ?? ""}`
+            ? updatesText("moonagenticInstalled", memo?.version ?? "")
+            : updatesText("update", shown.update.version ?? "")
       }
       className="upw"
       // The install itself is not left: it shows on every screen until the app is back, with
@@ -878,27 +880,25 @@ export function AppUpdateSettings(props: {
   }) => connection.send({ type: "app.settings", ...patch });
   const where =
     app.kind === "windows"
-      ? "App de bureau Windows"
+      ? updatesText("windowsDesktopApp")
       : app.kind === "mac"
-        ? "App de bureau Mac"
+        ? updatesText("macDesktopApp")
         : app.kind === "git"
-          ? "Clone lancé avec pnpm start"
-          : "Lancée pour le développement : les mises à jour se font à la main";
+          ? updatesText("cloneStartedPnpmStart")
+          : updatesText("startedDevelopmentUpdatesDoneHand");
   const failure = lookFailure(app);
-  const checked = u.checkedAt ? ` · vérifiée ${seenAgo(u.checkedAt, Date.now())}` : "";
+  const checked = u.checkedAt ? updatesText("checked", seenAgo(u.checkedAt, Date.now())) : "";
   return (
     <>
       <div className="gl2">
-        Mises à jour
-        <small>
-          MoonAgentic te dit quand une nouvelle version est prête, et s'installe en un geste.
-        </small>
+        {updatesText("updates")}
+        <small>{updatesText("moonagenticTellsWhenNewVersion")}</small>
       </div>
       <div className="ins">
         <Row title="Version" text={failure ?? (app.kind === "other" ? where : undefined)}>
           <span className="rt">
             {app.kind !== "other" && u.state !== "checking" && !updateShown(app) && !failure && (
-              <span className="okp">À jour</span>
+              <span className="okp">{updatesText("upDate")}</span>
             )}
             <span className="mono">{app.version}</span>
           </span>
@@ -909,49 +909,51 @@ export function AppUpdateSettings(props: {
               title={`${where}${checked}`}
               onClick={() => connection.send({ type: "app.check" })}
             >
-              {u.state === "checking" ? "Recherche…" : "Vérifier"}
+              {u.state === "checking" ? tr("finding") : updatesText("check")}
             </button>
           )}
         </Row>
         {recoveryText(app) && (
-          <Row title="Dernière reprise" text={recoveryText(app)}>
+          <Row title={updatesText("lastRestart")} text={recoveryText(app)}>
             <span className="mono">{app.recovery?.target}</span>
           </Row>
         )}
         {updateShown(app) && (
           <Row
-            title={app.kind === "git" ? "Nouvelle version sur main" : `MoonAgentic ${u.version}`}
+            title={app.kind === "git" ? updatesText("newVersionMain") : `MoonAgentic ${u.version}`}
             text={
               u.state === "failed"
-                ? (u.error ?? "Le téléchargement a échoué")
+                ? (u.error ?? updatesText("downloadFailed"))
                 : app.kind === "git"
-                  ? `${u.behind ?? 0} commit${(u.behind ?? 0) > 1 ? "s" : ""} à récupérer`
+                  ? updatesCount("commitsToPull", u.behind ?? 0, u.behind ?? 0)
                   : undefined
             }
           >
             <button className="mini press" onClick={() => openUpdateCard()}>
-              {app.kind === "windows" && u.state === "ready" && !u.install ? "Installer…" : "Voir"}
+              {app.kind === "windows" && u.state === "ready" && !u.install
+                ? updatesText("install2")
+                : updatesText("view")}
             </button>
           </Row>
         )}
         {app.kind !== "other" && (
           <>
             <Row
-              title="Chercher les nouvelles versions"
-              text="Régulièrement, et à chaque ouverture de l'app"
+              title={updatesText("lookNewVersions")}
+              text={updatesText("regularlyEachTimeAppOpens")}
             >
               <Toggle
-                label="Chercher les nouvelles versions"
+                label={updatesText("lookNewVersions")}
                 on={app.checks}
                 onChange={(on) => set({ checks: on })}
               />
             </Row>
             <Row
-              title="Prévenir sur mes appareils"
-              text="Une notification sur ton téléphone quand une version sort"
+              title={updatesText("notifyMyDevices")}
+              text={updatesText("notificationPhoneWhenVersionComes")}
             >
               <Toggle
-                label="Prévenir sur mes appareils"
+                label={updatesText("notifyMyDevices")}
                 on={app.notify}
                 onChange={(on) => set({ notify: on })}
               />
@@ -962,8 +964,8 @@ export function AppUpdateSettings(props: {
       {(app.openAtLogin !== undefined || app.preventSleep !== undefined) && (
         <>
           <div className="gl2">
-            Démarrage
-            <small>Pour que tes agents travaillent même quand tu n'es pas là.</small>
+            {updatesText("startup")}
+            <small>{updatesText("soAgentsWorkEvenWhen")}</small>
           </div>
           <div className="ins">
             {app.temporarySettings && (
@@ -980,9 +982,11 @@ export function AppUpdateSettings(props: {
               </Row>
             )}
             {app.openAtLogin !== undefined && (
-              <Row title={app.kind === "mac" ? "Ouvrir à la connexion" : "Lancer avec Windows"}>
+              <Row
+                title={app.kind === "mac" ? updatesText("openLogin") : updatesText("startWindows")}
+              >
                 <Toggle
-                  label="Lancer à l'ouverture de la session"
+                  label={updatesText("startWhenSessionOpens")}
                   on={app.openAtLogin}
                   onChange={(on) => set({ openAtLogin: on })}
                 />
@@ -990,11 +994,11 @@ export function AppUpdateSettings(props: {
             )}
             {app.preventSleep !== undefined && (
               <Row
-                title="Empêcher la veille"
-                text="La veille peut suspendre les missions et les connexions. Consulte l’icône du bureau pour voir si l’anti-veille est active."
+                title={updatesText("preventSleep")}
+                text={updatesText("sleepCanSuspendMissionsConnections")}
               >
                 <Toggle
-                  label="Empêcher la veille"
+                  label={updatesText("preventSleep")}
                   on={app.preventSleep}
                   onChange={(on) => set({ preventSleep: on })}
                 />
@@ -1002,19 +1006,19 @@ export function AppUpdateSettings(props: {
             )}
             {app.sleepPolicy && (
               <Row
-                title="Période d’activité"
-                text="Sur Windows, l’écran peut rester allumé. Le mode secteur attend une alimentation confirmée."
+                title={updatesText("periodActivity")}
+                text={updatesText("windowsScreenMayStayPlugged")}
               >
                 <select
                   className="ppbt"
-                  aria-label="Quand empêcher la veille"
+                  aria-label={updatesText("whenPreventSleep")}
                   value={app.sleepPolicy}
                   onChange={(e) => set({ sleepPolicy: e.target.value as AppInfo["sleepPolicy"] })}
                 >
-                  <option value="always">App ouverte</option>
-                  <option value="work">Travail en cours</option>
-                  <option value="ac">Sur secteur</option>
-                  <option value="work-ac">Travail sur secteur</option>
+                  <option value="always">{updatesText("appOpen")}</option>
+                  <option value="work">{updatesText("workProgress")}</option>
+                  <option value="ac">{updatesText("plugged")}</option>
+                  <option value="work-ac">{updatesText("workingWhilePlugged")}</option>
                 </select>
               </Row>
             )}

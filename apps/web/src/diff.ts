@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 /** One line of a unified diff, with its numbers in the old and the new file. */
 export type DiffLine =
   | { kind: "hunk"; text: string }
@@ -145,13 +146,17 @@ function quotedCode(source: string): string {
 /** The message that sends every remark of a review to the agent, in one turn. */
 export function reviewMessage(comments: LineComment[]): string {
   const parts = comments.map((c) => {
-    const where = `${c.path}, ligne ${c.line}${c.removed ? " (supprimée)" : ""}${
-      c.lost ? ", qui a changé depuis" : ""
-    }`;
+    const where = appText(
+      "line",
+      c.path,
+      c.line,
+      c.removed ? appText("deleted") : "",
+      c.lost ? appText("whichHasChangedSince") : "",
+    );
     const code = quotedCode(c.code);
     return `- ${where} :${code}\n  ${c.text.trim().replaceAll("\n", "\n  ")}`;
   });
-  return `Relecture de tes modifications. Corrige ces points :\n\n${parts.join("\n")}`;
+  return appText("reviewChangesFixThesePoints", parts.join("\n"));
 }
 
 /**

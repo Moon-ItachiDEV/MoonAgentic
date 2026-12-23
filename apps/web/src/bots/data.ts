@@ -1,4 +1,5 @@
 // What the bots' pages ask the server for, kept between the pages that show it.
+import { botsCount, botsText } from "../i18n/messages/bots.ts";
 import type { BotRoutine } from "@moonagentic/protocol";
 import { useEffect, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -171,14 +172,12 @@ export async function sendFileToBot(
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error(`Pas de connexion : « ${file.name} » n'est pas parti.`);
+    throw new Error(botsText("noConnectionNotSent", file.name));
   }
   const body = (await response.json().catch(() => null)) as
     (Partial<SentFile> & { message?: string }) | null;
   if (!response.ok || !body?.path) {
-    throw new Error(
-      body?.message ?? `« ${file.name} » n'a pas pu être envoyé (${response.status}).`,
-    );
+    throw new Error(body?.message ?? botsText("couldntSent", file.name, response.status));
   }
   return { path: body.path, name: body.name ?? file.name, size: body.size ?? file.size };
 }
@@ -186,6 +185,5 @@ export async function sendFileToBot(
 /** The line that tells the bot where the files it was sent are. */
 export function filesLine(paths: readonly string[]): string {
   if (!paths.length) return "";
-  const many = paths.length > 1;
-  return `Fichier${many ? "s" : ""} joint${many ? "s" : ""} : ${paths.join(", ")}`;
+  return botsCount("attachedFiles", paths.length, paths.join(", "));
 }

@@ -1,3 +1,4 @@
+import { profilesText } from "../i18n/messages/profiles.ts";
 import type { MemoryOverview, ProjectSetup } from "@moonagentic/protocol";
 import { instructionLines } from "@moonagentic/protocol/project-profile";
 import { entrySource, writtenAt } from "../memory-view.ts";
@@ -19,7 +20,10 @@ export function localRules(project: string, setup: ProjectSetup, memory: MemoryO
       if (e.scope !== "global" && e.scope !== project) continue;
       rules.push({
         id: e.id,
-        title: [entrySource(e) || "Mémoire MoonAgentic", e.learned?.threadTitle ?? e.learned?.agent]
+        title: [
+          entrySource(e) || profilesText("moonagenticMemory"),
+          e.learned?.threadTitle ?? e.learned?.agent,
+        ]
           .filter(Boolean)
           .join(" · "),
         scope: e.scopeLabel,
@@ -32,8 +36,8 @@ export function localRules(project: string, setup: ProjectSetup, memory: MemoryO
   for (const { raw, line, text } of instructionLines(setup.rules.text).lines) {
     rules.push({
       id: "file-" + line,
-      title: "AGENTS.md · ligne " + (line + 1),
-      scope: "Dépôt partagé",
+      title: profilesText("agentsMdLine") + (line + 1),
+      scope: profilesText("sharedRepository"),
       at: setup.rulesUpdatedAt,
       line,
       text,
@@ -64,7 +68,7 @@ function claim(text: string) {
   const reply = clause.match(
     /^(?:repondre|reponds|repond|reponses?|ecrire|answer|reply) (?:toujours )?(?:en|in|au format) (?:format )?(\w+)$/,
   );
-  if (reply) return { key: "langue ou format de réponse", value: reply[1] };
+  if (reply) return { key: profilesText("languageAnswerFormat"), value: reply[1] };
   const verb = clause.match(
     /^(?:(?:ne |n’|n')?(pas |jamais |toujours |never |always |do not ))?((?:utilise[r]?|lancer|executer|activer|use|run|enable|disable|desactiver) .+)$/,
   );
@@ -113,7 +117,7 @@ export function potentialConflicts(rules: Rule[]) {
 export function withoutRule(before: string, rule: Rule) {
   const lines = before.split("\n");
   if (rule.line === undefined || lines[rule.line]?.replace(/\r$/, "") !== rule.quote)
-    throw new Error("Cette ligne a changé. Recharge les règles.");
+    throw new Error(profilesText("lineHasChangedReloadRules"));
   // Removing the final unterminated line also removes its separator, including
   // the carriage return in CRLF files. Leave every other separator untouched.
   if (rule.line === lines.length - 1 && rule.line > 0)
@@ -135,7 +139,7 @@ export function difference(before: string, after: string) {
   )
     end++;
   return [
-    "Ligne " + (start + 1),
+    profilesText("line") + (start + 1),
     ...a.slice(start, a.length - end).map((s) => "− " + s),
     ...b.slice(start, b.length - end).map((s) => "+ " + s),
   ].join("\n");

@@ -1,3 +1,5 @@
+import { reviewText, reviewCount } from "../i18n/messages/review.ts";
+import { tr } from "../i18n/text.ts";
 import {
   reviewAtWork,
   type AgentInfo,
@@ -23,12 +25,16 @@ import "../v2/verif.css";
 export { SHAPES };
 
 const SEVERITY: Record<ReviewSeverity, string> = {
-  critical: "Critique",
-  major: "Majeur",
-  minor: "Mineur",
+  get critical() {
+    return reviewText("critical");
+  },
+  get major() {
+    return reviewText("major");
+  },
+  get minor() {
+    return reviewText("minor");
+  },
 };
-
-const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 
 /** The review's state in a few words, from what its reviewers are really doing. */
 export function reviewHeadline(review: PrReview): string {
@@ -36,22 +42,22 @@ export function reviewHeadline(review: PrReview): string {
   const n = review.reviewers.length;
   switch (review.phase) {
     case "preparing":
-      return "Récupération de la PR…";
+      return reviewText("fetchingPr");
     case "reviewing":
-      return `Relecture en cours · ${done} sur ${n}`;
+      return reviewText("reviewing", done, n);
     case "debating": {
       const weighed = review.reviewers.filter((r) => r.debate && r.debate !== "running").length;
       const all = review.reviewers.filter((r) => r.debate).length;
-      return `Confrontation · ${weighed} sur ${all}`;
+      return reviewText("comparingViews", weighed, all);
     }
     case "judging":
-      return "L'arbitre tranche…";
+      return reviewText("judgeDeciding");
     case "done":
-      return done === n ? "Relue par les " + n : `Relue par ${done} sur ${n}`;
+      return done === n ? reviewText("reviewedAll") + n : reviewText("reviewed", done, n);
     case "failed":
-      return "Revue en échec";
+      return tr("reviewFailed");
     case "stopped":
-      return "Revue arrêtée";
+      return reviewText("reviewStopped");
   }
 }
 
@@ -61,30 +67,32 @@ export function reviewerState(
   review: PrReview,
 ): { text: string; tone: string } {
   if (r.debate === "running") {
-    if (thread?.status === "waiting") return { text: "T'attend", tone: "warn" };
-    if (thread?.inLine) return { text: "Attend une place", tone: "muted" };
-    return { text: "Confronte", tone: "work" };
+    if (thread?.status === "waiting") return { text: tr("needsYou"), tone: "warn" };
+    if (thread?.inLine) return { text: reviewText("waitingSlot"), tone: "muted" };
+    return { text: reviewText("compares"), tone: "work" };
   }
-  if (r.debate === "failed") return { text: "Confrontation en échec", tone: "err" };
+  if (r.debate === "failed") return { text: reviewText("comparisonFailed"), tone: "err" };
   switch (r.status) {
     case "waiting":
       // A review that failed or was stopped before them never starts them.
       return reviewAtWork(review)
-        ? { text: "Démarre", tone: "work" }
-        : { text: "Pas lancé", tone: "muted" };
+        ? { text: reviewText("starting"), tone: "work" }
+        : { text: reviewText("notStarted"), tone: "muted" };
     case "running":
-      if (thread?.status === "waiting") return { text: "T'attend", tone: "warn" };
-      if (thread?.inLine) return { text: "Attend une place", tone: "muted" };
-      return { text: "Relit", tone: "work" };
+      if (thread?.status === "waiting") return { text: tr("needsYou"), tone: "warn" };
+      if (thread?.inLine) return { text: reviewText("waitingSlot"), tone: "muted" };
+      return { text: reviewText("reviews"), tone: "work" };
     case "done":
       return {
-        text: r.findings?.length ? plural(r.findings.length, "constat", "constats") : "Rien relevé",
+        text: r.findings?.length
+          ? reviewCount("findings", r.findings.length, r.findings.length)
+          : reviewText("nothingFound"),
         tone: "ok",
       };
     case "failed":
-      return { text: "Échec", tone: "err" };
+      return { text: tr("failure"), tone: "err" };
     case "stopped":
-      return { text: "Arrêté", tone: "muted" };
+      return { text: tr("stopped"), tone: "muted" };
   }
 }
 
@@ -96,27 +104,34 @@ function judgeState(
   switch (judge.status) {
     case undefined:
       return reviewAtWork(review)
-        ? { text: "Tranche s'il reste un désaccord", tone: "muted" }
-        : { text: "Aucun désaccord à trancher", tone: "muted" };
+        ? { text: reviewText("decidesIfDisagreementRemains"), tone: "muted" }
+        : { text: reviewText("noDisagreementDecide"), tone: "muted" };
     case "running":
-      if (thread?.status === "waiting") return { text: "T'attend", tone: "warn" };
-      if (thread?.inLine) return { text: "Attend une place", tone: "muted" };
-      return { text: "Tranche", tone: "work" };
+      if (thread?.status === "waiting") return { text: tr("needsYou"), tone: "warn" };
+      if (thread?.inLine) return { text: reviewText("waitingSlot"), tone: "muted" };
+      return { text: reviewText("decides"), tone: "work" };
     case "done": {
       const n = judge.rulings?.length ?? 0;
-      return { text: `${plural(n, "point tranché", "points tranchés")}`, tone: "ok" };
+      return {
+        text: reviewCount("pointsDecided", n, n),
+        tone: "ok",
+      };
     }
     case "failed":
-      return { text: "Échec", tone: "err" };
+      return { text: tr("failure"), tone: "err" };
     case "stopped":
-      return { text: "Arrêté", tone: "muted" };
+      return { text: tr("stopped"), tone: "muted" };
   }
 }
 
 const VERDICT: Record<string, string> = {
   agree: "d'accord",
-  disagree: "pas d'accord",
-  withdraw: "retire son constat",
+  get disagree() {
+    return reviewText("disagree");
+  },
+  get withdraw() {
+    return reviewText("withdrawsFinding");
+  },
 };
 
 /** Points that still stand: neither taken back by who found them nor rejected by the judge. */
@@ -128,17 +143,23 @@ const where = (p: Pick<ReviewPoint, "file" | "line">) =>
 /** The synthesis as a message for the thread that owns the pull request, to have it fixed. */
 export function fixMessage(review: PrReview, name: (i: number) => string): string {
   const lines = [
-    `Voici la synthèse de la relecture de la PR #${review.number} par ${review.reviewers.length} agents. Vérifie chaque point dans le code, corrige ceux qui sont réels, lance les tests, puis committe. Dis-moi ceux que tu écartes et pourquoi.`,
+    reviewText("hereSummaryReviewPrAgents", review.number, review.reviewers.length),
     "",
   ];
   for (const p of (review.points ?? []).filter(stands)) {
     const at = where(p);
     lines.push(
-      `- [${SEVERITY[p.severity]}]${at ? ` ${at}` : ""} : ${p.title} (vu par ${p.by.map(name).join(", ")})`,
+      reviewText(
+        "seen",
+        SEVERITY[p.severity],
+        at ? ` ${at}` : "",
+        p.title,
+        p.by.map(name).join(", "),
+      ),
     );
     for (const note of p.notes)
-      if (note.detail) lines.push(`  - ${name(note.by)} : ${note.detail}`);
-    if (p.ruling?.reason) lines.push(`  - Arbitre : ${p.ruling.reason}`);
+      if (note.detail) lines.push(`  - ${tr("labelled", name(note.by), note.detail)}`);
+    if (p.ruling?.reason) lines.push(reviewText("judgeSays", p.ruling.reason));
   }
   return lines.join("\n");
 }
@@ -172,7 +193,7 @@ function Sev({ s, off }: { s: ReviewSeverity; off?: boolean }) {
 /** How long ago, in a few characters: « à l'instant », « 12 s », « 4 min ». */
 export const ago = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 3) return "à l'instant";
+  if (s < 3) return tr("justNow");
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h`;
@@ -218,17 +239,21 @@ export function shownPoints(
 /** What the reviewers said of a point in the confrontation, in a few words. */
 export function pointStanding(point: ReviewPoint, reviewers: number, judge?: string): string {
   if (point.evidence)
-    return point.evidence.decision === "keep" ? "Retenu après examen" : "Écarté après examen";
+    return point.evidence.decision === "keep"
+      ? reviewText("keptAfterExamination")
+      : reviewText("ruledOutAfterExamination");
   if (point.ruling)
-    return judge ? `Tranché par ${judge}` : `Tranché : ${point.ruling.real ? "réel" : "écarté"}`;
-  if (point.outcome === "withdrawn") return "Retiré par son auteur";
-  if (point.outcome === "rejected") return "Écarté";
+    return judge
+      ? reviewText("decided", judge)
+      : reviewText("decided2", point.ruling.real ? reviewText("real") : reviewText("ruledOut"));
+  if (point.outcome === "withdrawn") return reviewText("withdrawnAuthor");
+  if (point.outcome === "rejected") return reviewText("ruledOut2");
   const votes = (point.votes ?? []).filter((v) => !point.by.includes(v.by));
   const against = votes.filter((v) => v.verdict === "disagree").length;
   const pro = point.by.length + votes.filter((v) => v.verdict === "agree").length;
-  if (against) return `${pro} pour, ${against} contre`;
-  if (point.outcome) return `${pro} sur ${reviewers}`;
-  return `Vu par ${point.by.length}`;
+  if (against) return reviewText("against", pro, against);
+  if (point.outcome) return reviewText("of", pro, reviewers);
+  return reviewText("seen2", point.by.length);
 }
 
 function PointRow({
@@ -264,7 +289,12 @@ function PointRow({
         type="button"
         className={`vff${open ? " on" : ""}${off ? " off" : ""}${dis ? " dis" : ""}`}
         aria-expanded={said ? open : undefined}
-        aria-label={`${SEVERITY[point.severity]} : ${point.title}, vu par ${point.by.map(name).join(", ")}`}
+        aria-label={reviewText(
+          "seen3",
+          SEVERITY[point.severity],
+          point.title,
+          point.by.map(name).join(", "),
+        )}
         onClick={() => said && onToggle()}
         onMouseEnter={() => onHover(point.by)}
         onMouseLeave={() => onHover(null)}
@@ -285,10 +315,12 @@ function PointRow({
           <span className="vfw">
             {point.divergent && (
               <span className="wl">
-                Gravité discutée :{" "}
-                {point.notes
-                  .map((n) => `${name(n.by)} ${SEVERITY[n.severity].toLowerCase()}`)
-                  .join(" · ")}
+                {reviewText(
+                  "severityDebated",
+                  point.notes
+                    .map((n) => `${name(n.by)} ${SEVERITY[n.severity].toLowerCase()}`)
+                    .join(" · "),
+                )}
               </span>
             )}
             {notes.map((n) => (
@@ -309,7 +341,7 @@ function PointRow({
             ))}
             {point.ruling?.reason && (
               <span className="wl">
-                <b>Arbitre</b> : {point.ruling.reason}
+                <b>{reviewText("judge")}</b> : {point.ruling.reason}
               </span>
             )}
           </span>
@@ -326,11 +358,11 @@ function Counts({ list }: { list: { severity: ReviewSeverity }[] | undefined }) 
   const m = list.filter((f) => f.severity === "major").length;
   return (
     <span className="vfks">
-      <span className={`vfk${c ? "" : " z"}`} aria-label={plural(c, "critique", "critiques")}>
+      <span className={`vfk${c ? "" : " z"}`} aria-label={reviewCount("criticals", c, c)}>
         <Sev s="critical" off={!c} />
         {c}
       </span>
-      <span className={`vfk${m ? "" : " z"}`} aria-label={plural(m, "majeur", "majeurs")}>
+      <span className={`vfk${m ? "" : " z"}`} aria-label={reviewCount("majors", m, m)}>
         <Sev s="major" off={!m} />
         {m}
       </span>
@@ -346,24 +378,36 @@ function Totals({ points }: { points: ReviewPoint[] }) {
     <span className="vftot">
       <span className={`c${c ? "" : " z"}`}>
         <i />
-        {plural(c, "critique", "critiques")}
+        {reviewCount("criticals", c, c)}
       </span>
       <span className={`w${m ? "" : " z"}`}>
         <i />
-        {plural(m, "majeur", "majeurs")}
+        {reviewCount("majors", m, m)}
       </span>
     </span>
   );
 }
 
 const TITLE: Record<PrReview["phase"], string> = {
-  preparing: "Vérification",
-  reviewing: "Vérification",
-  debating: "Confrontation",
-  judging: "Arbitrage",
+  get preparing() {
+    return reviewText("checking");
+  },
+  get reviewing() {
+    return reviewText("checking");
+  },
+  get debating() {
+    return reviewText("comparison");
+  },
+  get judging() {
+    return reviewText("ruling");
+  },
   done: "Verdict",
-  failed: "Revue en échec",
-  stopped: "Revue arrêtée",
+  get failed() {
+    return tr("reviewFailed");
+  },
+  get stopped() {
+    return reviewText("reviewStopped");
+  },
 };
 
 /**
@@ -395,7 +439,7 @@ export function ReviewCard({
   const [proof, setProof] = useState(false);
   const modelName = (r: { agentId: string; model?: string | undefined }) => {
     const agent = agents.find((a) => a.id === r.agentId);
-    return modelNameOf(agent?.models, r.model) ?? "Modèle par défaut";
+    return modelNameOf(agent?.models, r.model) ?? tr("defaultModel");
   };
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
   // A reviewer goes by the model that reads: that is what the user picked.
@@ -446,12 +490,20 @@ export function ReviewCard({
   const withPlan = plans.filter((p): p is NonNullable<typeof p> => !!p);
   const sub = reading
     ? withPlan.length === review.reviewers.length && withPlan.length
-      ? `${withPlan.reduce((a, p) => a + p.done, 0)} sur ${withPlan.reduce((a, p) => a + p.total, 0)} étapes`
-      : `${doneCount} sur ${review.reviewers.length} ${review.reviewers.length > 1 ? "relecteurs" : "relecteur"}`
+      ? reviewText(
+          "steps",
+          withPlan.reduce((a, p) => a + p.done, 0),
+          withPlan.reduce((a, p) => a + p.total, 0),
+        )
+      : reviewCount("relecteurs", review.reviewers.length, doneCount, review.reviewers.length)
     : review.phase === "debating"
-      ? `${review.reviewers.filter((r) => r.debate && r.debate !== "running").length} sur ${review.reviewers.filter((r) => r.debate).length} avis`
+      ? reviewText(
+          "opinions",
+          review.reviewers.filter((r) => r.debate && r.debate !== "running").length,
+          review.reviewers.filter((r) => r.debate).length,
+        )
       : review.phase === "done" && anyDone
-        ? plural(standing.length, "point", "points")
+        ? reviewCount("points", standing.length, standing.length)
         : "";
   const judgeName = judge ? modelName(judge) : undefined;
   // The points listed: the latest while reading, the ones weighed after; a reviewer's alone
@@ -463,7 +515,7 @@ export function ReviewCard({
     <div className="vfwrap">
       <section
         className={`vfc${only !== null ? " vfx" : ""}`}
-        aria-label={`Revue de la PR #${review.number}`}
+        aria-label={reviewText("reviewPr", review.number)}
       >
         <div className="vfhd">
           <span className={`vfic${review.phase === "done" ? " ok" : ""}`}>
@@ -472,7 +524,7 @@ export function ReviewCard({
           <b>{TITLE[review.phase]}</b>
           <span className="vfsub" role="timer">
             {review.phase === "preparing" ? (
-              <span className="shimmer">Récupération de la PR</span>
+              <span className="shimmer">{reviewText("fetchingPr2")}</span>
             ) : (
               [sub, elapsed].filter(Boolean).join(" · ")
             )}
@@ -485,7 +537,7 @@ export function ReviewCard({
         </div>
         <div className="search-tools">
           <button className="press" onClick={() => setProof(true)}>
-            Avis et preuves
+            {reviewText("opinionsEvidence")}
           </button>
           {review.head && <small className="mono">{review.head.slice(0, 10)}</small>}
         </div>
@@ -504,7 +556,7 @@ export function ReviewCard({
             const t = own(r);
             const state =
               reading && r.status === "done"
-                ? { text: "Avis remis · contenu masqué", tone: "" as const }
+                ? { text: reviewText("opinionSubmittedContentsHidden"), tone: "" as const }
                 : reviewerState(r, t, review);
             const look = rowLook(state.tone, !!r.findings?.some((f) => f.severity !== "minor"));
             const plan = plans[i];
@@ -515,9 +567,9 @@ export function ReviewCard({
               reading && r.status === "running" && plan?.now
                 ? plan.now
                 : r.debate === "running" && state.tone === "work"
-                  ? `Donne son avis sur ${plural(points.length, "point", "points")}`
+                  ? reviewText("givingOpinion", reviewCount("points", points.length, points.length))
                   : r.debate === "done"
-                    ? plural(r.verdicts?.length ?? 0, "avis donné", "avis donnés")
+                    ? reviewCount("opinionsGiven", r.verdicts?.length ?? 0, r.verdicts?.length ?? 0)
                     : state.text;
             const full = r.status === "done" && !(r.debate === "running");
             const width = full ? 1 : plan ? plan.done / plan.total : 0;
@@ -530,7 +582,12 @@ export function ReviewCard({
                   type="button"
                   className="vfrb"
                   aria-pressed={only === i}
-                  aria-label={`${modelName(r)} (${agentName(r.agentId)}) : ${doing}. Voir seulement ses points`}
+                  aria-label={reviewText(
+                    "showOnlyPoints",
+                    modelName(r),
+                    agentName(r.agentId),
+                    doing,
+                  )}
                   onClick={() => setOnly(only === i ? null : i)}
                 >
                   <span className="vfm">
@@ -558,7 +615,7 @@ export function ReviewCard({
                   <button
                     type="button"
                     className="vfbtn sm press"
-                    aria-label={`Relancer ${modelName(r)}`}
+                    aria-label={reviewText("runAgain", modelName(r))}
                     onClick={() =>
                       act(
                         connection.request({
@@ -570,7 +627,7 @@ export function ReviewCard({
                       )
                     }
                   >
-                    Relancer
+                    {tr("restart")}
                   </button>
                 )}
                 {/* Its thread stays at hand when it failed: what happened is there. */}
@@ -578,8 +635,8 @@ export function ReviewCard({
                   <button
                     type="button"
                     className="vfo press"
-                    aria-label={`Ouvrir le fil de ${modelName(r)}`}
-                    title="Ouvrir son fil"
+                    aria-label={reviewText("openThread", modelName(r))}
+                    title={reviewText("openThread2")}
                     onClick={() => onOpenThread(t.id)}
                   >
                     <I n="ext" s={14} />
@@ -604,7 +661,7 @@ export function ReviewCard({
                     <span className="tx">
                       <span className="nm">
                         {modelName(judge)}
-                        <small>Arbitre</small>
+                        <small>{reviewText("judge")}</small>
                       </span>
                       <span className={`ds${state.tone === "err" ? " mer" : ""}`}>
                         {running ? <span className="shimmer">{state.text}</span> : state.text}
@@ -621,8 +678,8 @@ export function ReviewCard({
                     <button
                       type="button"
                       className="vfo press"
-                      aria-label={`Ouvrir le fil de l'arbitre`}
-                      title="Ouvrir son fil"
+                      aria-label={reviewText("openJudgesThread")}
+                      title={reviewText("openThread2")}
                       onClick={() => onOpenThread(judgeThread.id)}
                     >
                       <I n="ext" s={14} />
@@ -638,24 +695,26 @@ export function ReviewCard({
             {debated ? (
               <>
                 <span>
-                  <b>{confirmed}</b> {confirmed > 1 ? "confirmés" : "confirmé"}
+                  <b>{confirmed}</b> {reviewCount("confirmedWord", confirmed)}
                 </span>
                 {ruled > 0 && (
                   <span>
-                    <b>{ruled}</b> {ruled > 1 ? "tranchés" : "tranché"}
+                    <b>{ruled}</b> {reviewCount("decidedWord", ruled)}
                   </span>
                 )}
                 <span>
-                  <b>{gone.length}</b> {gone.length > 1 ? "retirés" : "retiré"}
+                  <b>{gone.length}</b> {reviewCount("withdrawnWord", gone.length)}
                 </span>
               </>
             ) : (
               <>
                 <span>
-                  <b>{points.filter((p) => p.by.length > 1).length}</b> vus par plusieurs
+                  <b>{points.filter((p) => p.by.length > 1).length}</b>
+                  {reviewText("seenSeveral")}
                 </span>
                 <span>
-                  <b>{points.filter((p) => p.by.length === 1).length}</b> vus par un seul
+                  <b>{points.filter((p) => p.by.length === 1).length}</b>
+                  {reviewText("seenOnlyOne")}
                 </span>
               </>
             )}
@@ -667,16 +726,16 @@ export function ReviewCard({
             <div className="vflb">
               <span className="lb">
                 {reading
-                  ? "Avis masqués pendant la lecture"
+                  ? reviewText("opinionsHiddenWhileReading")
                   : review.phase === "done"
-                    ? "Points retenus"
-                    : "Points en débat"}
+                    ? reviewText("pointsKept")
+                    : reviewText("pointsUnderDebate")}
               </span>
               {only !== null && (
                 <button
                   type="button"
                   className="vfchip press"
-                  aria-label="Voir tous les points"
+                  aria-label={reviewText("showAllPoints")}
                   onClick={() => setOnly(null)}
                 >
                   {name(only)}
@@ -688,14 +747,14 @@ export function ReviewCard({
               {listed.length === 0 && (
                 <div className="vfe">
                   {reading
-                    ? "En attente des autres avis"
+                    ? reviewText("waitingOtherOpinions")
                     : goneListed.length
-                      ? "Rien de retenu"
+                      ? reviewText("nothingKept")
                       : anyDone && only === null
-                        ? "Aucun problème relevé"
+                        ? reviewText("noProblemFound")
                         : review.reviewers[only ?? -1]?.status === "done"
-                          ? "Rien relevé"
-                          : "Rien pour l'instant"}
+                          ? reviewText("nothingFound")
+                          : reviewText("nothingYet")}
                 </div>
               )}
               {listed.map((p) => {
@@ -711,7 +770,7 @@ export function ReviewCard({
                       reading
                         ? ago(now - came(p))
                         : live
-                          ? "Avis en cours"
+                          ? reviewText("opinionProgress")
                           : pointStanding(p, doneCount, judgeName)
                     }
                     live={live}
@@ -728,7 +787,7 @@ export function ReviewCard({
                   onClick={() => setShowOff(!showOff)}
                 >
                   <I n={showOff ? "down" : "right"} s={13} />
-                  {goneListed.length} {goneListed.length > 1 ? "retirés" : "retiré"}
+                  {goneListed.length} {reviewCount("withdrawnWord", goneListed.length)}
                 </button>
               )}
               {showOff &&
@@ -752,14 +811,14 @@ export function ReviewCard({
 
         {(error || review.published?.error) && (
           <p className="pcw t-err vfer">
-            {error ?? `Publication GitHub : ${review.published?.error}`}
+            {error ?? reviewText("githubPublication", review.published?.error)}
           </p>
         )}
         {!atWork && !restartable && (review.url || canPublish || fixable) && (
           <div className="rv2a">
             {review.url && (
               <a className="vfbtn press" href={review.url} target="_blank" rel="noreferrer">
-                Voir la PR
+                {tr("seePr")}
               </a>
             )}
             {canPublish &&
@@ -772,12 +831,12 @@ export function ReviewCard({
                     rel="noreferrer"
                   >
                     <I n="check" s={14} />
-                    Publiée sur GitHub
+                    {reviewText("publishedGithub")}
                   </a>
                 ) : (
                   <span className="vfbtn">
                     <I n="check" s={14} />
-                    Publiée sur GitHub
+                    {reviewText("publishedGithub")}
                   </span>
                 )
               ) : (
@@ -799,10 +858,10 @@ export function ReviewCard({
                   }}
                 >
                   {publishing
-                    ? "Publication…"
+                    ? reviewText("publishing")
                     : review.published?.error
-                      ? "Réessayer sur GitHub"
-                      : "Publier sur GitHub"}
+                      ? reviewText("tryAgainGithub")
+                      : reviewText("publishGithub")}
                 </button>
               ))}
             {fixable && owner && (
@@ -810,7 +869,7 @@ export function ReviewCard({
                 type="button"
                 className="rv2go press"
                 disabled={sent}
-                aria-label={`Faire corriger dans « ${owner.title} »`}
+                aria-label={reviewText("haveFixed", owner.title)}
                 onClick={() =>
                   act(
                     connection
@@ -830,10 +889,10 @@ export function ReviewCard({
                 {sent ? (
                   <>
                     <I n="check" s={14} />
-                    Envoyé
+                    {reviewText("sent")}
                   </>
                 ) : (
-                  "Faire corriger"
+                  reviewText("haveFixed2")
                 )}
               </button>
             )}
@@ -848,7 +907,7 @@ export function ReviewCard({
             onClick={() => connection.send({ type: "review.stop", threadId: thread.id })}
           >
             <I n="stop" s={14} />
-            Arrêter la revue
+            {reviewText("stopReview")}
           </button>
         </div>
       ) : (
@@ -867,7 +926,7 @@ export function ReviewCard({
                 )
               }
             >
-              Relancer la revue
+              {reviewText("runReviewAgain")}
             </button>
           </div>
         )

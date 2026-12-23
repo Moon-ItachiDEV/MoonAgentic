@@ -1,3 +1,4 @@
+import { settingsText, settingsCount } from "../i18n/messages/settings.ts";
 import { tr } from "../i18n/text.ts";
 import { region, stamp } from "../i18n/locale.ts";
 import { formatKey, useKeymap } from "../access/keys.ts";
@@ -57,54 +58,54 @@ function Locking(props: {
   const projects = props.projects.filter((p) => !isDiscussionsProject(p));
   return (
     <>
-      <PrefSection title="Verrouillage" text="Ton code se crée et se garde sur l'ordinateur.">
-        <PrefRow title="Verrouiller l'app" text={touch ? undefined : formatKey(keys.lock)}>
+      <PrefSection title={settingsText("lock")} text={settingsText("codeCreatedKeptComputer")}>
+        <PrefRow title={tr("lockApp")} text={touch ? undefined : formatKey(keys.lock)}>
           <button className="pfb press" onClick={() => lockApp(props.lockPin)}>
             <I n="lock" s={15} />
-            Verrouiller
+            {settingsText("lock2")}
           </button>
         </PrefRow>
-        <PrefRow title="Verrouiller après" text="Quand tu ne touches plus à cet appareil">
+        <PrefRow title={settingsText("lockAfter")} text={settingsText("whenStopUsingDevice")}>
           <ChoiceRow
-            title="Verrouiller après"
+            title={settingsText("lockAfter")}
             value={after}
-            shown={LOCK_AFTER.find((o) => o.value === after)?.label ?? "Jamais"}
+            shown={LOCK_AFTER.find((o) => o.value === after)?.label ?? tr("never")}
             choices={LOCK_AFTER.map((o) => ({ value: o.value, label: o.label }))}
             onPick={(value) => appLock.setAfter(value as LockAfter)}
             pill={{ muted: after === "never" }}
           />
         </PrefRow>
         <PrefRow
-          title="Code à 6 chiffres"
+          title={settingsText("n6DigitCode")}
           text={
             props.pairedDevice
-              ? "Se crée et se change sur l'ordinateur"
+              ? settingsText("createdChangedComputer")
               : props.lockPin
                 ? undefined
-                : "Aucun code"
+                : settingsText("noCode")
           }
         >
-          {props.lockPin && <span className="okp">Défini</span>}
+          {props.lockPin && <span className="okp">{settingsText("set")}</span>}
           {props.owner && (
             <button
               className="pfb press"
-              aria-label={props.lockPin ? "Changer le code" : "Définir le code"}
+              aria-label={props.lockPin ? settingsText("changeCode") : settingsText("setCode")}
               onClick={() => lockSheet.open(props.lockPin ? { kind: "change" } : { kind: "set" })}
             >
-              {props.lockPin ? "Changer" : "Définir"}
+              {props.lockPin ? tr("change") : settingsText("set2")}
             </button>
           )}
         </PrefRow>
       </PrefSection>
       {projects.length > 0 && (
         <PrefSection
-          title="Projets verrouillés"
-          text="Invisibles partout tant que le code n'est pas tapé. Leurs agents, eux, continuent."
+          title={settingsText("lockedProjects")}
+          text={settingsText("hiddenEverywhereUntilCodeEntered")}
         >
           {projects.map((p) => (
             <PrefRow key={p.id} title={p.name}>
               <Toggle
-                label={p.locked ? `Déverrouiller ${p.name}` : `Verrouiller ${p.name}`}
+                label={p.locked ? settingsText("unlock", p.name) : settingsText("lock3", p.name)}
                 on={!!p.locked}
                 onChange={() => toggleLock(p, props.lockPin)}
               />
@@ -211,22 +212,22 @@ function Devices(props: {
   };
   return (
     <PrefSection
-      title="Appareils connectés"
-      text="Ceux qui peuvent ouvrir MoonAgentic. Un appareil que tu ne reconnais pas ? Révoque-le."
+      title={settingsText("connectedDevices")}
+      text={settingsText("thoseCanOpenMoonagenticDont")}
       action={
         devices && devices.length > 1 ? (
           <button
             className="pfb press"
             onClick={() =>
               props.confirm({
-                title: `Révoquer les ${devices.length} appareils ?`,
-                text: "Ils devront être appairés à nouveau",
-                action: "Tout révoquer",
+                title: settingsText("revokeAllDevices", devices.length),
+                text: settingsText("theyWillHavePairedAgain"),
+                action: settingsText("revokeAll"),
                 run: () => revokeAll(devices),
               })
             }
           >
-            Révoquer tout
+            {settingsText("revokeAll2")}
           </button>
         ) : undefined
       }
@@ -238,26 +239,33 @@ function Devices(props: {
         <span className="tx">
           <span className="pvn">
             {here}
-            <span className="okp">Cet appareil</span>
+            <span className="okp">{tr("thisDevice")}</span>
           </span>
           {props.ready && (
-            <small>{props.pairedDevice ? "Appairé" : "Avec le jeton de l'ordinateur"}</small>
+            <small>
+              {props.pairedDevice ? settingsText("paired") : settingsText("computersToken")}
+            </small>
           )}
         </span>
       </div>
       {error && (
         <PrefRow
           title={
-            devices ? "Dernière liste connue · actualisation impossible" : "Appareils appairés"
+            devices ? settingsText("lastKnownListCouldntRefresh") : settingsText("pairedDevices")
           }
           text={<span className="mer">{error}</span>}
         >
           <button className="pfb press" onClick={load}>
-            Réessayer
+            {tr("retry")}
           </button>
         </PrefRow>
       )}
-      {sending && <PrefRow title={`Retrait demandé · ${sending}`} text="En attente de l’hôte" />}
+      {sending && (
+        <PrefRow
+          title={settingsText("removalRequested", sending)}
+          text={settingsText("waitingHost")}
+        />
+      )}
       {devices?.map((d) => (
         <div key={d.id} className="it ro pfr pvd">
           <span className="pvi">
@@ -268,34 +276,40 @@ function Devices(props: {
             <small>{deviceLine(d, now)}</small>
             <details className="access-preview">
               <summary>
-                {d.sessions ?? 0} session{(d.sessions ?? 0) > 1 ? "s" : ""} · Accès et expiration
+                {settingsCount("sessionAccessExpiry", d.sessions ?? 0, d.sessions ?? 0)}
               </summary>
               <small>
-                Projets accessibles, hors verrouillage ·{" "}
-                {props.projects
-                  .filter((p) => !p.locked)
-                  .map((p) => p.name)
-                  .join(", ") || "Aucun"}
+                {settingsText(
+                  "accessibleProjectsLockedOnesAside",
+                  props.projects
+                    .filter((p) => !p.locked)
+                    .map((p) => p.name)
+                    .join(", ") || tr("none"),
+                )}
               </small>
               <small>
-                {d.expiresAt ? `Expire le ${stamp(d.expiresAt)}` : "Sans expiration programmée"}.
-                Les sessions devront être jumelées à nouveau après retrait.
+                {settingsText(
+                  "sessionsWillHavePairedAgain",
+                  d.expiresAt
+                    ? settingsText("expires", stamp(d.expiresAt))
+                    : settingsText("noPlannedExpiry"),
+                )}
               </small>
               <label>
-                Échéance
+                {settingsText("expiry")}
                 <select
-                  aria-label={`Expiration de ${d.name}`}
+                  aria-label={settingsText("expiry2", d.name)}
                   value=""
                   onChange={(event) => {
                     const days = Number(event.target.value);
                     props.confirm({
                       title: days
                         ? days === 1
-                          ? "Retirer l’accès dans 24 h ?"
-                          : `Retirer l’accès dans ${days} jours ?`
-                        : "Retirer la date d’expiration ?",
+                          ? settingsText("removeAccess24H")
+                          : settingsText("removeAccessDays", days)
+                        : settingsText("removeExpiryDate"),
                       text: d.name,
-                      action: "Confirmer",
+                      action: settingsText("confirm"),
                       run: async () => {
                         const list = await connection.setExpiry(
                           d.id,
@@ -310,12 +324,12 @@ function Devices(props: {
                   }}
                 >
                   <option value="" disabled>
-                    Choisir…
+                    {settingsText("choose2")}
                   </option>
-                  <option value="1">Dans 24 h</option>
-                  <option value="7">Dans 7 jours</option>
-                  <option value="30">Dans 30 jours</option>
-                  {d.expiresAt && <option value="0">Sans expiration</option>}
+                  <option value="1">{settingsText("n24H")}</option>
+                  <option value="7">{settingsText("n7Days")}</option>
+                  <option value="30">{settingsText("n30Days")}</option>
+                  {d.expiresAt && <option value="0">{settingsText("noExpiry")}</option>}
                 </select>
               </label>
             </details>
@@ -323,12 +337,12 @@ function Devices(props: {
           <span className="pfc">
             <button
               className="pfb press"
-              aria-label={`Révoquer ${d.name}`}
+              aria-label={settingsText("revoke", d.name)}
               onClick={() =>
                 props.confirm({
-                  title: `Révoquer « ${d.name} » ?`,
-                  text: "Il devra être appairé à nouveau",
-                  action: "Révoquer",
+                  title: settingsText("revoke2", d.name),
+                  text: settingsText("willHavePairedAgain"),
+                  action: settingsText("revoke3"),
                   run: async () => {
                     setSending(d.name);
                     try {
@@ -341,7 +355,7 @@ function Devices(props: {
                 })
               }
             >
-              Révoquer
+              {settingsText("revoke3")}
             </button>
           </span>
         </div>
@@ -349,18 +363,33 @@ function Devices(props: {
       {devices && reports.length > 0 && (
         <>
           <PrefRow
-            title="Retraits des dix dernières minutes"
-            text="Un reçu concerne le jeton et les brouillons de l’application. Les fichiers téléchargés restent sur l’appareil."
+            title={settingsText("removalsLastTenMinutes")}
+            text={settingsText("receiptCoversAppsTokenDrafts")}
           >
             <button className="pfb press" onClick={load}>
-              Actualiser
+              {tr("refresh")}
             </button>
           </PrefRow>
           {reports.map((r, i) => (
             <PrefRow
               key={i}
-              title={`${r.name} · ${r.expired ? "Accès expiré" : "Accès retiré"}`}
-              text={`${new Date(r.at).toLocaleTimeString(region())} · ${r.sessions} session${r.sessions > 1 ? "s" : ""} à renouveler. ${r.cleared ? `Effacement local signalé par ${r.cleared} sur ${r.sessions}.${r.cleared < r.sessions ? " Les autres sessions restent à vérifier." : ""}` : r.sessions ? "Effacement local non confirmé." : "Appareil hors ligne, effacement non confirmé."}`}
+              title={`${r.name} · ${r.expired ? settingsText("accessExpired") : settingsText("accessRemoved")}`}
+              text={settingsCount(
+                "sessionsRenew",
+                r.sessions,
+                new Date(r.at).toLocaleTimeString(region()),
+                r.sessions,
+                r.cleared
+                  ? settingsText(
+                      "localErasureReported",
+                      r.cleared,
+                      r.sessions,
+                      r.cleared < r.sessions ? settingsText("otherSessionsStillHaveChecked") : "",
+                    )
+                  : r.sessions
+                    ? settingsText("localErasureNotConfirmed")
+                    : settingsText("deviceOfflineErasureNotConfirmed"),
+              )}
             />
           ))}
         </>
@@ -374,7 +403,10 @@ function Devices(props: {
           <span className="tx">
             Hermes
             <small>
-              Discord{props.hermes.lastSeen ? ` · vu ${seenAgo(props.hermes.lastSeen, now)}` : ""}
+              Discord
+              {props.hermes.lastSeen
+                ? settingsText("seenSuffix", seenAgo(props.hermes.lastSeen, now))
+                : ""}
             </small>
           </span>
           <span className="rt">
@@ -412,33 +444,33 @@ function Exposure() {
   const open = () => navigate({ name: "settings", section: "remote" }, { replace: true });
   return (
     <PrefSection
-      title="Accès à distance"
-      text="Là où MoonAgentic répond en ce moment."
+      title={settingsText("remoteAccess")}
+      text={settingsText("whereMoonagenticAnswersRightNow")}
       action={
         <button className="pfb press" onClick={open}>
-          Accès distant
+          {tr("remote")}
         </button>
       }
     >
-      {!access && !error && <PrefRow title="Recherche des adresses…" />}
+      {!access && !error && <PrefRow title={settingsText("lookingAddresses")} />}
       {error && (
-        <PrefRow title="Adresses" text={<span className="mer">{error}</span>}>
+        <PrefRow title={settingsText("addresses")} text={<span className="mer">{error}</span>}>
           <button className="pfb press" onClick={load}>
-            Réessayer
+            {tr("retry")}
           </button>
         </PrefRow>
       )}
       {access && !access.addresses.length && !access.exposed && (
-        <PrefRow title="Cet ordinateur seulement" text={`127.0.0.1:${access.port}`}>
-          <span className="okp">Fermé</span>
+        <PrefRow title={settingsText("computerOnly")} text={`127.0.0.1:${access.port}`}>
+          <span className="okp">{settingsText("closed")}</span>
         </PrefRow>
       )}
       {access && !access.addresses.length && access.exposed && (
         <PrefRow
-          title="Ouvert sur le réseau"
-          text={`Écoute sur le port ${access.port} dès qu'un réseau est connecté`}
+          title={settingsText("openNetwork")}
+          text={settingsText("listensPortSoonNetworkConnected", access.port)}
         >
-          <span className="pvp warn">Ouvert</span>
+          <span className="pvp warn">{settingsText("open")}</span>
         </PrefRow>
       )}
       {access?.addresses.map((address, i) => {
@@ -502,23 +534,19 @@ function ExportRow() {
   return (
     <>
       <PrefRow
-        title="Exporter mes discussions"
-        text={
-          count
-            ? `${count} ${count > 1 ? "fils" : "fil"}, chacun en Markdown, dans un ZIP`
-            : "Aucun fil"
-        }
+        title={settingsText("exportMyConversations")}
+        text={count ? settingsCount("threadsEachMarkdownZip", count, count) : tr("noThreads")}
       >
         <button className="pfb press" disabled={!!progress || !count} onClick={() => void run()}>
           <I n="dl" s={15} />
-          {progress ? `${progress.done} / ${progress.total}` : "Exporter"}
+          {progress ? `${progress.done} / ${progress.total}` : settingsText("export")}
         </button>
       </PrefRow>
       {review && available && (
         <ShareCheck
-          dest="Archive ZIP sur cet appareil. Sans modification, les titres et les noms de projets figurent aussi dans l’index et les chemins. Si tu modifies une copie, tous les fichiers sont numérotés et leurs métadonnées retirées."
+          dest={settingsText("zipArchiveDeviceIfNothing")}
           source={review.source}
-          label="Télécharger le ZIP"
+          label={settingsText("downloadZip")}
           onClose={() => setReview(undefined)}
           onConfirm={(copies) => {
             const live = connection.getState();
@@ -550,9 +578,9 @@ function LibrariesRow() {
     () => connection.getState().artifactLibraries,
   );
   return (
-    <PrefRow title="Bibliothèques en ligne" text="Tailwind, jsDelivr, unpkg, Google Fonts">
+    <PrefRow title={settingsText("onlineLibraries")} text="Tailwind, jsDelivr, unpkg, Google Fonts">
       <Toggle
-        label="Bibliothèques en ligne"
+        label={settingsText("onlineLibraries")}
         on={on}
         onChange={(next) => connection.send({ type: "artifacts.setLibraries", on: next })}
       />
@@ -625,7 +653,7 @@ export function Privacy(props: {
   );
   const owner = ready && !pairedDevice;
   return (
-    <PrefPage text="Ce qui reste caché, qui peut entrer, et ce qui quitte ton ordinateur.">
+    <PrefPage text={settingsText("whatStaysHiddenWhoCan")}>
       <Locking
         projects={props.projects}
         lockPin={props.lockPin}
@@ -641,64 +669,64 @@ export function Privacy(props: {
       />
       {owner && <Exposure />}
       <PrefSection
-        title="Pages des agents"
-        text="Ce qu'une page créée par un agent a le droit de charger sur Internet."
+        title={settingsText("agentsPages")}
+        text={settingsText("whatPageCreatedAgentMay")}
       >
         <LibrariesRow />
       </PrefSection>
       <Transfers />
-      <PrefSection title="Données">
+      <PrefSection title={settingsText("data")}>
         <ExportRow />
         {owner && (
           <PrefRow
-            title="Sauvegardes vérifiables"
-            text="Inventaire, contrôle d’intégrité et simulation dans un profil de lecture distinct"
+            title={settingsText("verifiableBackups")}
+            text={settingsText("inventoryIntegrityCheckSimulationSeparate")}
           >
             <button className="pfb press" onClick={() => openBackup(true)}>
-              Sauvegardes
+              {settingsText("backups")}
             </button>
           </PrefRow>
         )}
         {owner && backup && <Backups onClose={() => openBackup(false)} />}
         {owner && (
           <PrefRow
-            title="Renouveler le jeton"
-            text="Les autres fenêtres de l'ordinateur devront se reconnecter"
+            title={settingsText("renewToken")}
+            text={settingsText("computersOtherWindowsWillHave")}
           >
             <button
               className="pfb red press"
               onClick={() =>
                 setConfirm({
-                  title: "Renouveler le jeton ?",
-                  text: "Les autres fenêtres ouvertes avec l'ancien lien sont déconnectées. Les appareils appairés gardent leur accès.",
-                  action: "Renouveler",
+                  title: settingsText("renewToken2"),
+                  text: settingsText("otherWindowsOpenedOldLink"),
+                  action: settingsText("renew"),
                   run: async () => void (await connection.renewToken()),
                 })
               }
             >
-              Renouveler
+              {settingsText("renew")}
             </button>
           </PrefRow>
         )}
         {props.lockPin && owner && (
           <PrefRow
-            title="Réinitialiser le code"
-            text="Tes projets verrouillés redeviennent visibles"
+            title={settingsText("resetCode")}
+            text={settingsText("lockedProjectsBecomeVisibleAgain")}
           >
             <button
               className="pfb red press"
               onClick={() =>
                 setConfirm({
-                  title: "Réinitialiser le code ?",
-                  text: "Tes projets verrouillés redeviennent visibles",
-                  action: "Réinitialiser",
+                  title: settingsText("resetCode2"),
+                  text: settingsText("lockedProjectsBecomeVisibleAgain"),
+                  action: settingsText("reset"),
                   run: async () => {
                     await connection.request({ type: "lock.reset", requestId: newId() });
                   },
                 })
               }
             >
-              Réinitialiser
+              {settingsText("reset")}
             </button>
           </PrefRow>
         )}

@@ -1,3 +1,6 @@
+import { activityText } from "../i18n/messages/server.ts";
+import { usageText } from "../i18n/messages/usage.ts";
+import { tr } from "../i18n/text.ts";
 import type { ActivityEntry, AgentInfo, Project } from "@moonagentic/protocol";
 import {
   type ReactNode,
@@ -211,7 +214,7 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
   return (
     <div className="act" ref={root}>
       <div className="actbar">
-        <div className="actseg" role="tablist" aria-label="Filtrer">
+        <div className="actseg" role="tablist" aria-label={tr("filter")}>
           {ACTIVITY_FILTERS.map((f) => (
             <button
               key={f.id}
@@ -229,8 +232,8 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
           <I n="search" s={15} />
           <input
             type="search"
-            placeholder="Rechercher dans l'activité"
-            aria-label="Rechercher dans l'activité"
+            placeholder={usageText("searchActivity")}
+            aria-label={usageText("searchActivity")}
             autoComplete="off"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -246,12 +249,12 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
       <div className={`actcols${side ? " side" : ""}`}>
         <div className="actlist">
           {!loaded ? (
-            <p className="actnone">Chargement…</p>
+            <p className="actnone">{tr("loading")}</p>
           ) : error && !visible.length ? (
             <p className="actnone">{error}</p>
           ) : !days.length ? (
             <p className="actnone">
-              {visible.length ? "Rien ne correspond." : "Rien pour l'instant."}
+              {visible.length ? usageText("nothingMatches") : usageText("nothingYet")}
             </p>
           ) : (
             days.map((day) => (
@@ -276,14 +279,18 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
           )}
           {more && loaded && (
             <button type="button" className="actmore" onClick={loadOlder} disabled={loadingOlder}>
-              {loadingOlder ? "Chargement…" : "Plus ancien"}
+              {loadingOlder ? tr("loading") : usageText("older")}
             </button>
           )}
         </div>
         {side && current && <aside className="actdet">{detailOf(current)}</aside>}
       </div>
       {!side && wide && paged && (
-        <Sheet open={!!picked && !!current} title="Activité" onClose={() => setPicked(undefined)}>
+        <Sheet
+          open={!!picked && !!current}
+          title={tr("activity")}
+          onClose={() => setPicked(undefined)}
+        >
           <div className="sbody actpaged">{detailOf(paged)}</div>
         </Sheet>
       )}
@@ -291,7 +298,7 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
         <PushedPage
           open={!!picked && !!current}
           entryId={paged.id}
-          back="Activité"
+          back={tr("activity")}
           title={sentence(paged)}
           onBack={() => setPicked(undefined)}
         >
@@ -365,7 +372,7 @@ function PushedPage(props: {
         <button
           type="button"
           className="bk glass press"
-          aria-label={`Retour : ${props.back}`}
+          aria-label={usageText("back", props.back)}
           onClick={props.onBack}
         >
           <I n="back" s={20} />
@@ -410,7 +417,7 @@ function ActivityRow(props: {
       </span>
       <span className="rt">
         {entry.undone ? (
-          <span className="actpill">Annulé</span>
+          <span className="actpill">{tr("cancelled")}</span>
         ) : entry.ms !== undefined ? (
           clock(entry.ms)
         ) : null}
@@ -431,15 +438,17 @@ function ActivityDetail(props: {
   const model = entry.model && (modelNameOf(agent?.models, entry.model) ?? entry.model);
   const why = whyItCould(entry);
   const facts: [string, string][] = [
-    ["Quand", `${timeOf(entry.at)} · ${ago(entry.at, props.now)}`],
-    ...(props.projectName ? ([["Projet", props.projectName]] as [string, string][]) : []),
+    [usageText("when"), `${timeOf(entry.at)} · ${ago(entry.at, props.now)}`],
+    ...(props.projectName ? ([[tr("project"), props.projectName]] as [string, string][]) : []),
     ...(agent || entry.agentId
       ? ([["Agent", [agent?.name ?? entry.agentId, model].filter(Boolean).join(" · ")]] as [
           string,
           string,
         ][])
       : []),
-    ...(entry.ms !== undefined ? ([["Durée", clock(entry.ms)]] as [string, string][]) : []),
+    ...(entry.ms !== undefined
+      ? ([[usageText("duration"), clock(entry.ms)]] as [string, string][])
+      : []),
   ];
   return (
     <div className="actd">
@@ -452,7 +461,7 @@ function ActivityDetail(props: {
           <p>
             <i className={`actdot ${entry.by}`} aria-hidden />
             {metaOf(entry, props.projectName)[0]}
-            {entry.undone && " · Annulé"}
+            {entry.undone && usageText("cancelled")}
           </p>
         </div>
       </div>
@@ -465,7 +474,7 @@ function ActivityDetail(props: {
         ))}
         {entry.threadTitle && (
           <div>
-            <dt>Fil</dt>
+            <dt>{tr("termThread")}</dt>
             <dd>
               {props.threadOpen && entry.threadId ? (
                 <button
@@ -485,9 +494,9 @@ function ActivityDetail(props: {
       </dl>
       {(entry.text || entry.url) && (
         <>
-          <h4>Ce qui s'est passé</h4>
+          <h4>{usageText("whatHappened")}</h4>
           <div className="ins actcard">
-            {entry.text && <p className="acttext">{entry.text}</p>}
+            {entry.text && <p className="acttext">{activityText(entry.text)}</p>}
             {entry.url && (
               <a className="it actgo" href={entry.url} target="_blank" rel="noreferrer">
                 <I n="gh" s={15} />
@@ -500,7 +509,7 @@ function ActivityDetail(props: {
       )}
       {why && (
         <>
-          <h4>Pourquoi il a pu</h4>
+          <h4>{usageText("whyAllowed")}</h4>
           <div className="ins actcard">
             <div className="it actwhy">
               <i className={`actdot ${entry.by}`} aria-hidden />

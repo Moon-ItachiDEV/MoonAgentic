@@ -1,3 +1,5 @@
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import { stamp } from "../i18n/locale.ts";
 import { Matrix } from "../configuration/Matrix.tsx";
 import type { Catalog, LastProbe } from "../configuration/matrix.ts";
@@ -42,10 +44,13 @@ function ScopeRows({
           type="button"
           className="it"
           aria-expanded={open}
-          aria-label={`Projets : ${mcpScopeLabel({ ...scope, allRoles: false }, projects)}`}
+          aria-label={settingsText(
+            "projects",
+            mcpScopeLabel({ ...scope, allRoles: false }, projects),
+          )}
           onClick={() => setOpen((o) => !o)}
         >
-          <span className="tx">Projets</span>
+          <span className="tx">{tr("projects")}</span>
           <span className="rt">
             {mcpScopeLabel({ ...scope, allRoles: false }, projects)}
             <I n={open ? "down" : "right"} s={15} />
@@ -59,7 +64,7 @@ function ScopeRows({
               aria-pressed={scope.projectIds === null && !scope.exceptProjectIds?.length}
               onClick={() => onChange({ ...listed, projectIds: null })}
             >
-              <span className="tx">Tous les projets</span>
+              <span className="tx">{tr("allProjects")}</span>
               <span className="fvc">
                 <I n="check" s={14} />
               </span>
@@ -89,15 +94,15 @@ function ScopeRows({
         )}
         <div className="it ro">
           <span className="tx">
-            Aussi les relecteurs
-            <small>Relecteurs et arbitre d'une revue</small>
+            {settingsText("reviewersToo")}
+            <small>{settingsText("reviewersJudgeReview")}</small>
           </span>
           <button
             type="button"
             className="tog"
             role="switch"
             aria-checked={scope.allRoles}
-            aria-label="Aussi pour les relecteurs et l'arbitre d'une revue"
+            aria-label={settingsText("alsoReviewersJudgeReview")}
             onClick={() => onChange({ ...scope, allRoles: !scope.allRoles })}
           />
         </div>
@@ -123,7 +128,7 @@ function AgentRows({
   const on = (id: string) => !agentIds || agentIds.includes(id);
   return (
     <>
-      <div className="gl2">Agents</div>
+      <div className="gl2">{tr("agents")}</div>
       <div className="ins">
         {agents.map((a) => (
           <div key={a.id} className="it ro">
@@ -133,7 +138,7 @@ function AgentRows({
               className="tog"
               role="switch"
               aria-checked={on(a.id)}
-              aria-label={`Donner à ${a.name}`}
+              aria-label={settingsText("give", a.name)}
               onClick={() => {
                 const next = agents
                   .map((o) => o.id)
@@ -186,7 +191,7 @@ function ToolRows({
       })
       .catch(() => {
         if (still()) {
-          setError("Connexion non confirmée.");
+          setError(settingsText("connectionNotConfirmed"));
           remember({ ...seen, at: seen?.at ?? 0, tools: seen?.tools ?? [], failedAt: Date.now() });
         }
       })
@@ -202,15 +207,15 @@ function ToolRows({
           setOpen(!open);
         }}
       >
-        <span className="tx">Outils</span>
+        <span className="tx">{settingsText("tools")}</span>
         <span className="rt">
           {busy ? (
             <span className="mst">
               <span className="t2-spin" />
-              Lecture
+              {settingsText("reading")}
             </span>
           ) : error ? (
-            <span className="mer">Erreur</span>
+            <span className="mer">{settingsText("error")}</span>
           ) : (
             (tools?.length ?? "")
           )}
@@ -221,12 +226,16 @@ function ToolRows({
         <div className="it ro">
           <span className="tx">
             <small>
-              {seen?.at ? "Dernier relevé le " + stamp(seen.at) + ". " : "Connexion inconnue. "}
-              Une vérification démarre la commande ou contacte le service.
+              {settingsText(
+                "checkStartsCommandContactsService",
+                seen?.at
+                  ? settingsText("lastReading") + stamp(seen.at) + ". "
+                  : settingsText("unknownConnection"),
+              )}
             </small>
           </span>
           <button type="button" className="b2 soft press" disabled={busy} onClick={load}>
-            Vérifier maintenant
+            {settingsText("checkNow")}
           </button>
         </div>
       )}
@@ -236,12 +245,12 @@ function ToolRows({
             <small className="erx">{error}</small>
           </span>
           <button type="button" className="b2 soft press" onClick={load} disabled={busy}>
-            Réessayer
+            {tr("retry")}
           </button>
         </div>
       )}
       {open && tools && (
-        <div className="chips wrap mtl" aria-label={`Outils de ${server.name}`}>
+        <div className="chips wrap mtl" aria-label={settingsText("tools2", server.name)}>
           {tools.length ? (
             tools.map((t) => (
               <span key={t.name} className="ppill mono" title={t.description}>
@@ -249,7 +258,7 @@ function ToolRows({
               </span>
             ))
           ) : (
-            <span className="ppill">Aucun outil</span>
+            <span className="ppill">{settingsText("noTools")}</span>
           )}
         </div>
       )}
@@ -327,12 +336,12 @@ export function McpServerSheet(props: {
           <div className="sbody">
             <div className="ins">
               <div className="it ro">
-                <span className="tx">Actif</span>
+                <span className="tx">{tr("active")}</span>
                 <button
                   className="tog"
                   role="switch"
                   aria-checked={server.enabled}
-                  aria-label={`Activer ${server.name}`}
+                  aria-label={settingsText("turn", server.name)}
                   onClick={() =>
                     connection.send({
                       type: "mcp.setEnabled",
@@ -343,12 +352,14 @@ export function McpServerSheet(props: {
                 />
               </div>
               <div className="it ro">
-                <span className="tx">{server.transport === "http" ? "Adresse" : "Commande"}</span>
+                <span className="tx">
+                  {server.transport === "http" ? settingsText("address") : settingsText("command")}
+                </span>
                 <span className="rt mcv">
                   <span className="mono">
                     {server.transport === "http"
-                      ? "HTTP · adresse masquée"
-                      : "stdio · arguments masqués"}
+                      ? settingsText("httpAddressHidden")
+                      : settingsText("stdioArgumentsHidden")}
                   </span>
                 </span>
               </div>
@@ -383,8 +394,8 @@ export function McpServerSheet(props: {
             <div className="ins">
               <button type="button" className="it acc" onClick={() => setPreview(true)}>
                 <span className="tx">
-                  {changed ? "Prévisualiser la portée" : "Consulter la matrice"}
-                  {changed && <small>Modifications en attente</small>}
+                  {changed ? settingsText("previewScope") : settingsText("viewMatrix")}
+                  {changed && <small>{settingsText("pendingChanges")}</small>}
                 </span>
               </button>
               {changed && (
@@ -396,7 +407,7 @@ export function McpServerSheet(props: {
                     setAskedAgents(undefined);
                   }}
                 >
-                  Annuler les modifications
+                  {settingsText("discardChanges")}
                 </button>
               )}
               {!changed && undo?.expected === key && (
@@ -409,7 +420,7 @@ export function McpServerSheet(props: {
                     setPreview(true);
                   }}
                 >
-                  Préparer le retour
+                  {settingsText("prepareRollback")}
                 </button>
               )}
             </div>
@@ -431,19 +442,19 @@ export function McpServerSheet(props: {
                 className="it dng"
                 onClick={() =>
                   setConfirm({
-                    title: `Retirer ${server.name} ?`,
-                    text: server.secretNames.length ? "Ses secrets sont effacés." : "",
-                    action: "Retirer",
+                    title: settingsText("remove", server.name),
+                    text: server.secretNames.length ? settingsText("secretsErased") : "",
+                    action: tr("remove"),
                     run: () => {
                       if (!connection.send({ type: "mcp.remove", id: server.id })) {
-                        throw new Error("Pas de connexion au serveur");
+                        throw new Error(tr("noConnection"));
                       }
                       props.onClose();
                     },
                   })
                 }
               >
-                <span className="tx">Retirer ce serveur</span>
+                <span className="tx">{settingsText("removeServer")}</span>
               </button>
             </div>
           </div>
@@ -481,7 +492,7 @@ export function McpAddSheet(props: {
     setBusy(true);
     try {
       if (http && !/^https?:\/\//i.test(target.trim())) {
-        throw new Error("Cette adresse n'est pas valide.");
+        throw new Error(settingsText("addressNotValid"));
       }
       await connection.request({
         type: "mcp.add",
@@ -507,9 +518,9 @@ export function McpAddSheet(props: {
   };
 
   return (
-    <Sheet open={props.open} onClose={props.onClose} title="Ajouter un serveur">
+    <Sheet open={props.open} onClose={props.onClose} title={tr("addServer")}>
       <form className="sbody" onSubmit={submit}>
-        <div className="seg" role="radiogroup" aria-label="Type de serveur">
+        <div className="seg" role="radiogroup" aria-label={settingsText("serverType")}>
           <button
             type="button"
             role="radio"
@@ -518,7 +529,7 @@ export function McpAddSheet(props: {
             onClick={() => setKind("cmd")}
           >
             <I n="code" s={16} />
-            Commande
+            {settingsText("command")}
           </button>
           <button
             type="button"
@@ -534,8 +545,8 @@ export function McpAddSheet(props: {
         <div className="ins">
           <label className="it ro npf">
             <input
-              aria-label="Nom"
-              placeholder="Nom"
+              aria-label={settingsText("name")}
+              placeholder={settingsText("name")}
               autoComplete="off"
               spellCheck={false}
               value={name}
@@ -546,7 +557,7 @@ export function McpAddSheet(props: {
           <label className="it ro npf">
             <input
               className="mono"
-              aria-label={http ? "Adresse" : "Commande"}
+              aria-label={http ? settingsText("address") : settingsText("command")}
               placeholder={http ? "https://…/mcp" : "npx -y @modelcontextprotocol/server-github"}
               autoComplete="off"
               spellCheck={false}
@@ -561,7 +572,11 @@ export function McpAddSheet(props: {
           rows={3}
           spellCheck={false}
           autoComplete="off"
-          aria-label={http ? "En-têtes secrets, un par ligne" : "Variables secrètes, une par ligne"}
+          aria-label={
+            http
+              ? settingsText("secretHeadersOnePerLine")
+              : settingsText("secretVariablesOnePerLine")
+          }
           placeholder={http ? "Authorization: Bearer …" : "GITHUB_TOKEN=…"}
           value={secrets}
           onChange={(e) => setSecrets(e.target.value)}
@@ -579,7 +594,7 @@ export function McpAddSheet(props: {
             className="b2 ink press"
             disabled={busy || !name.trim() || !target.trim()}
           >
-            Ajouter
+            {tr("add")}
           </button>
         </div>
       </form>

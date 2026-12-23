@@ -1,3 +1,4 @@
+import { projectText } from "../i18n/messages/project.ts";
 import { region } from "../i18n/locale.ts";
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -33,22 +34,24 @@ export function FileView({
     <>
       {change && (
         <button className="rvw" onClick={onShowChange}>
-          Voir les changements
+          {projectText("viewChanges")}
           <I n="right" s={14} />
         </button>
       )}
       {!read || (read.text === undefined && !read.error && !read.binary && !read.size) ? (
         <p className="pcw">
-          <span className="shimmer">Ouverture du fichier…</span>
+          <span className="shimmer">{projectText("openingFile")}</span>
         </p>
       ) : read.error ? (
-        <p className="pcw t-err">Impossible de lire ce fichier : {read.error}</p>
+        <p className="pcw t-err">{projectText("fileCantRead", read.error)}</p>
       ) : read.binary ? (
-        <p className="pcw">Fichier binaire{read.size ? ` · ${fileSize(read.size)}` : ""}</p>
+        <p className="pcw">
+          {projectText("binaryFile", read.size ? ` · ${fileSize(read.size)}` : "")}
+        </p>
       ) : read.text === undefined ? (
-        <p className="pcw">Trop gros pour être affiché · {fileSize(read.size ?? 0)}</p>
+        <p className="pcw">{projectText("tooLargeShown", fileSize(read.size ?? 0))}</p>
       ) : (
-        <div className="dfc wfc" role="table" aria-label={`Contenu de ${read.path}`}>
+        <div className="dfc wfc" role="table" aria-label={projectText("contents", read.path)}>
           {lines.slice(0, SHOWN_LINES).map((line, i) => (
             <div key={i} className="dl" role="row">
               <span className="dn mono">{i + 1}</span>
@@ -57,7 +60,7 @@ export function FileView({
             </div>
           ))}
           {lines.length > SHOWN_LINES && (
-            <p className="pcw">{lines.length - SHOWN_LINES} lignes de plus</p>
+            <p className="pcw">{projectText("moreLines", lines.length - SHOWN_LINES)}</p>
           )}
         </div>
       )}
@@ -81,7 +84,7 @@ function FileRow({
       <I n="file" s={17} />
       <span className="mono">{label}</span>
       {change && (
-        <span className="dpl" title="Changé sur cette branche">
+        <span className="dpl" title={projectText("changedBranch")}>
           {change.status === "added" ? "A" : change.status === "renamed" ? "R" : "M"}
         </span>
       )}
@@ -114,7 +117,7 @@ function DirRows({
               <I n="folder" s={19} />
               <span>{sub.name}</span>
               {changed > 0 && (
-                <span className="dpl" title="Fichiers changés sur cette branche">
+                <span className="dpl" title={projectText("filesChangedBranch")}>
                   {changed}
                 </span>
               )}
@@ -250,11 +253,11 @@ export function WorktreeFiles({
       </>
     );
   }
-  if (error) return <p className="pcw t-err">Impossible de lister les fichiers : {error}</p>;
+  if (error) return <p className="pcw t-err">{projectText("filesCantListed", error)}</p>;
   if (!list || !tree)
     return (
       <p className="pcw">
-        <span className="shimmer">Lecture des fichiers…</span>
+        <span className="shimmer">{projectText("readingFiles")}</span>
       </p>
     );
   return (
@@ -262,14 +265,14 @@ export function WorktreeFiles({
       <input
         className="rni wff"
         type="search"
-        aria-label="Chercher un fichier"
-        placeholder={`Chercher parmi ${list.files.length.toLocaleString(region())} fichiers`}
+        aria-label={projectText("searchFile")}
+        placeholder={projectText("searchFiles", list.files.length.toLocaleString(region()))}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       {list.capped && (
         <p className="pcw">
-          Les {list.files.length.toLocaleString(region())} premiers fichiers seulement
+          {projectText("onlyFirstFiles", list.files.length.toLocaleString(region()))}
         </p>
       )}
       <div className="tree wft">
@@ -285,7 +288,7 @@ export function WorktreeFiles({
               />
             ))
           ) : (
-            <p className="pcw">Aucun fichier ne correspond</p>
+            <p className="pcw">{projectText("noMatchingFile")}</p>
           )
         ) : (
           <DirRows

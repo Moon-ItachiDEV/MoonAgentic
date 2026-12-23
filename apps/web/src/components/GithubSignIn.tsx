@@ -1,3 +1,5 @@
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import type { GithubDeviceCode } from "@moonagentic/protocol";
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -26,7 +28,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: (login: string) => vo
     startedAt.current = null;
     setDevice(null);
     if (result.state === "done") signedIn.current(result.login ?? "");
-    else if (result.state === "failed") setError(result.error ?? "La connexion a échoué.");
+    else if (result.state === "failed") setError(result.error ?? settingsText("signFailed"));
   }, [result]);
 
   // Left while GitHub was still waited for: the server stops waiting too.
@@ -82,7 +84,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: (login: string) => vo
         <div className="mga">
           <button type="button" className="b2 ink press" disabled={asking} onClick={start}>
             {asking ? <span className="t2-spin" /> : <I n="gh" s={17} />}
-            Se connecter
+            {settingsText("sign")}
           </button>
         </div>
       </>
@@ -91,7 +93,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: (login: string) => vo
   return (
     <div aria-live="polite">
       <div className="ghw">
-        <output className="ghc" aria-label="Code à taper sur GitHub">
+        <output className="ghc" aria-label={settingsText("codeEnterGithub")}>
           {device.userCode.split("-").map((part, i) => (
             <Fragment key={i}>
               {i > 0 && <span>-</span>}
@@ -101,17 +103,17 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: (login: string) => vo
         </output>
         <span className="ppill">
           <Glyph />
-          En attente
+          {tr("pending")}
         </span>
       </div>
       <div className="rva">
         <button type="button" className="b2 soft press" onClick={copy}>
           <I n={copied ? "check" : "copies"} s={16} />
-          {copied ? "Copié" : "Copier"}
+          {copied ? tr("copied") : tr("copy")}
         </button>
         <button type="button" className="b2 ink press" onClick={openGithub}>
           <I n="ext" s={16} />
-          Ouvrir GitHub
+          {settingsText("openGithub")}
         </button>
       </div>
     </div>

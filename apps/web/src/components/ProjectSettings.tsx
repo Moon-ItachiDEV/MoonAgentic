@@ -1,3 +1,5 @@
+import { projectText, projectCount } from "../i18n/messages/project.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 import { RuleReview, ConfirmInstructions } from "../configuration/RuleReview.tsx";
 import { ProjectProfiles } from "../configuration/Profiles.tsx";
@@ -63,7 +65,7 @@ import { LookMenu } from "./NewProjectDialog.tsx";
 import {
   findProjectIcons,
   PROJECT_ICON_PREFIX,
-  PROJECT_ICONS,
+  projectIconLabel,
   projectIconName,
 } from "../project-icons.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
@@ -72,11 +74,41 @@ const why = (error: unknown) => (error instanceof Error ? error.message : String
 
 export type ProjectSection = "general" | "memory" | "env" | "usage" | "advanced";
 const SECTIONS: Section<ProjectSection>[] = [
-  { id: "general", label: "Général", icon: "gear" },
-  { id: "memory", label: "Mémoire", icon: "book" },
-  { id: "env", label: "Environnement", icon: "server" },
-  { id: "usage", label: "Utilisation", icon: "chart" },
-  { id: "advanced", label: "Avancée", icon: "wrench" },
+  {
+    id: "general",
+    get label() {
+      return tr("general");
+    },
+    icon: "gear",
+  },
+  {
+    id: "memory",
+    get label() {
+      return tr("memory");
+    },
+    icon: "book",
+  },
+  {
+    id: "env",
+    get label() {
+      return projectText("environment");
+    },
+    icon: "server",
+  },
+  {
+    id: "usage",
+    get label() {
+      return tr("usage");
+    },
+    icon: "chart",
+  },
+  {
+    id: "advanced",
+    get label() {
+      return projectText("advanced");
+    },
+    icon: "wrench",
+  },
 ];
 
 /** A page of its own inside a section, with a way back to it. */
@@ -178,8 +210,8 @@ export function ProjectSettings(props: {
   if (sub === "fallback") {
     body = (
       <>
-        <Back label="Général" onBack={() => setSub(null)} />
-        <h2>Modèle de secours</h2>
+        <Back label={tr("general")} onBack={() => setSub(null)} />
+        <h2>{projectText("fallbackModel")}</h2>
         <FallbackPane
           projectId={projectId}
           agents={props.agents}
@@ -193,7 +225,7 @@ export function ProjectSettings(props: {
   } else if (sub === "icon") {
     body = (
       <>
-        <Back label="Général" onBack={() => setSub(null)} />
+        <Back label={tr("general")} onBack={() => setSub(null)} />
         <IconPane project={project} />
       </>
     );
@@ -259,7 +291,7 @@ export function ProjectSettings(props: {
       <SettingsWindow
         open={open}
         onClose={props.onClose}
-        title="Paramètres du projet"
+        title={tr("projectSettings")}
         sections={SECTIONS}
         section={section}
         onSection={pick}
@@ -339,7 +371,7 @@ function NameField(props: { project: Project; onIcons: () => void }) {
         ref={icon}
         type="button"
         className="ppic"
-        aria-label="Icône et couleur"
+        aria-label={projectText("iconColor")}
         aria-expanded={look}
         onClick={(e) => {
           e.preventDefault();
@@ -350,7 +382,7 @@ function NameField(props: { project: Project; onIcons: () => void }) {
         <ProjectIcon project={project} size={18} />
       </button>
       <input
-        aria-label="Nom du projet"
+        aria-label={tr("projectName")}
         value={name}
         maxLength={120}
         autoComplete="off"
@@ -409,7 +441,7 @@ function General(props: {
   const general = (kind: RouteKind) =>
     routeFor(settings, undefined, kind === "default" ? undefined : kind, agents);
   const coordinatorName = coordinator
-    ? (routeName(agents, coordinator) ?? "Coordinateur")
+    ? (routeName(agents, coordinator) ?? tr("coordinator"))
     : undefined;
   const setRoute = (kind: RouteKind, route: Route | undefined) =>
     connection.send({
@@ -424,8 +456,8 @@ function General(props: {
     // What applies while the project sets nothing: the general route, or its own default.
     const inherited =
       kind === "default"
-        ? (routeName(agents, general("default")) ?? coordinatorName ?? "Coordinateur")
-        : (routeName(agents, own.default ?? general(kind)) ?? coordinatorName ?? "Coordinateur");
+        ? (routeName(agents, general("default")) ?? coordinatorName ?? tr("coordinator"))
+        : (routeName(agents, own.default ?? general(kind)) ?? coordinatorName ?? tr("coordinator"));
     return (
       <ModelChip
         label={label}
@@ -433,7 +465,7 @@ function General(props: {
         favorites={favorites}
         value={own[kind]}
         unset={inherited}
-        clear={kind === "default" ? "Réglage général" : "Comme les fils"}
+        clear={kind === "default" ? projectText("generalSetting") : projectText("sameThreads")}
         row={!roomy}
         onChange={(route) => setRoute(kind, route)}
       />
@@ -441,7 +473,7 @@ function General(props: {
   };
   const fallbackText =
     !fallback.on || !fallback.models.length
-      ? "Non"
+      ? projectText("no")
       : modelName(agents, fallback.models[0]!) +
         (fallback.models.length > 1 ? ` +${fallback.models.length - 1}` : "");
   const running = coordinator?.status === "running" || coordinator?.status === "waiting";
@@ -456,7 +488,7 @@ function General(props: {
   const coordinatorChip = coordinator && (
     <ModelChip
       row={!roomy}
-      label="Coordinateur"
+      label={tr("coordinator")}
       agents={agents}
       favorites={favorites}
       value={{
@@ -473,25 +505,25 @@ function General(props: {
   const quotaResumeToggle = (
     <Toggle
       on={!!project.quota?.resume}
-      label="Reprendre les fils quand les quotas sont remis à zéro"
+      label={projectText("resumeThreadsWhenQuotasReset")}
       onChange={(resume) => connection.send({ type: "project.setQuotaRules", projectId, resume })}
     />
   );
 
   const models = roomy ? (
     <>
-      <h4>Modèles</h4>
-      <Row label="Coordinateur">
-        {coordinatorChip ?? <span className="ppmu">Pas encore lancé</span>}
+      <h4>{projectText("models")}</h4>
+      <Row label={tr("coordinator")}>
+        {coordinatorChip ?? <span className="ppmu">{projectText("notRunYet")}</span>}
       </Row>
-      <Row label="Fils de discussion">{routeChip("default", "Fils de discussion")}</Row>
+      <Row label={tr("chatThreads")}>{routeChip("default", tr("chatThreads"))}</Row>
       <button
         type="button"
         className="ppkinds"
         aria-expanded={kinds}
         onClick={() => setKinds((on) => !on)}
       >
-        Par type de travail
+        {projectText("typeWork")}
         <span className={`pprc${kinds ? " on" : ""}`}>
           <I n="right" s={13} />
         </span>
@@ -504,14 +536,14 @@ function General(props: {
             className="sub pprt in"
             style={{ "--i": i } as React.CSSProperties}
           >
-            {routeChip(kind, `Fils · ${KIND_LABEL[kind]}`)}
+            {routeChip(kind, projectText("threads", KIND_LABEL[kind]))}
           </Row>
         ))}
-      <Row label="Modèle de secours">
+      <Row label={projectText("fallbackModel")}>
         <button
           type="button"
           className="ppch"
-          aria-label={`Modèle de secours : ${fallbackText}`}
+          aria-label={projectText("fallbackModel2", fallbackText)}
           onClick={props.onFallback}
         >
           {fallbackText}
@@ -520,18 +552,16 @@ function General(props: {
           </span>
         </button>
       </Row>
-      <Row label="Reprendre automatiquement les fils quand les quotas sont remis à zéro">
-        {quotaResumeToggle}
-      </Row>
+      <Row label={projectText("automaticallyResumeThreadsWhenQuotas")}>{quotaResumeToggle}</Row>
     </>
   ) : (
     <>
-      <div className="gl2">Modèles</div>
+      <div className="gl2">{projectText("models")}</div>
       <div className="ins">
         {coordinatorChip}
-        {routeChip("default", "Fils de discussion")}
+        {routeChip("default", tr("chatThreads"))}
         <button type="button" className="it" onClick={() => setKinds((on) => !on)}>
-          <span className="tx">Par type de travail</span>
+          <span className="tx">{projectText("typeWork")}</span>
           <span className={`pprc${kinds ? " on" : ""}`}>
             <I n="right" s={15} />
           </span>
@@ -539,14 +569,14 @@ function General(props: {
         {kinds &&
           WORK_KINDS.map((kind) => <div key={kind}>{routeChip(kind, KIND_LABEL[kind])}</div>)}
         <button type="button" className="it" onClick={props.onFallback}>
-          <span className="tx">Modèle de secours</span>
+          <span className="tx">{projectText("fallbackModel")}</span>
           <span className="rt">
             {fallbackText}
             <I n="right" s={15} />
           </span>
         </button>
         <div className="it ro">
-          <span className="tx">Reprendre les fils quand les quotas sont remis à zéro</span>
+          <span className="tx">{projectText("resumeThreadsWhenQuotasReset")}</span>
           {quotaResumeToggle}
         </div>
       </div>
@@ -558,14 +588,14 @@ function General(props: {
   const discussions = isDiscussionsProject(project);
   return (
     <>
-      {roomy && <h2>Général</h2>}
+      {roomy && <h2>{tr("general")}</h2>}
       {roomy ? (
-        <Row label="Nom et icône">
+        <Row label={projectText("nameIcon")}>
           <NameField project={project} onIcons={props.onIcons} />
         </Row>
       ) : (
         <>
-          <div className="gl2">Nom et icône</div>
+          <div className="gl2">{projectText("nameIcon")}</div>
           <NameField project={project} onIcons={props.onIcons} />
         </>
       )}
@@ -589,15 +619,15 @@ function General(props: {
         <>
           <div className="pphr" />
           {!discussions && (
-            <Row label={project.archived ? "Sortir des archives" : "Archiver le projet"}>
+            <Row label={project.archived ? tr("unarchive") : projectText("archiveProject")}>
               <button type="button" className="ppbt" onClick={archive}>
                 <I n="archive" s={15} />
-                {project.archived ? "Sortir" : "Archiver"}
+                {project.archived ? projectText("unarchive") : tr("archive")}
               </button>
             </Row>
           )}
-          <h4>Zone de danger</h4>
-          <Row label="Retirer de MoonAgentic">
+          <h4>{projectText("dangerZone")}</h4>
+          <Row label={tr("removeApp")}>
             <button
               type="button"
               className="ppbt red"
@@ -607,7 +637,7 @@ function General(props: {
               }}
             >
               <I n="x" s={14} />
-              Retirer
+              {tr("remove")}
             </button>
           </Row>
         </>
@@ -619,7 +649,7 @@ function General(props: {
                 <I n="archive" s={17} />
               </span>
               <span className="tx">
-                {project.archived ? "Sortir des archives" : "Archiver le projet"}
+                {project.archived ? tr("unarchive") : projectText("archiveProject")}
               </span>
             </button>
           )}
@@ -634,7 +664,7 @@ function General(props: {
             <span className="ic">
               <I n="x" s={17} />
             </span>
-            <span className="tx">Retirer de MoonAgentic</span>
+            <span className="tx">{tr("removeApp")}</span>
           </button>
         </div>
       )}
@@ -665,7 +695,7 @@ function TextSetting(props: {
   const save = async () => {
     if (text === undefined || busy || bytes > props.max) return;
     if (props.confirmRules && initial.current !== props.saved) {
-      setError("Consignes modifiées entre-temps. Relis le texte actuel avant de valider.");
+      setError(projectText("instructionsChangedMeantimeReadCurrent"));
       return;
     }
     setBusy(true);
@@ -700,12 +730,12 @@ function TextSetting(props: {
       <div className="ppct">
         {error && <span className="mer">{error}</span>}
         <span className={bytes > props.max ? "mer" : undefined}>
-          {kb(bytes)} / {kb(props.max)} Ko
+          {projectText("kb", kb(bytes), kb(props.max))}
         </span>
         {dirty && (
           <>
             <button type="button" className="ppbt sm" onClick={() => setText(undefined)}>
-              Annuler
+              {tr("cancel")}
             </button>
             {props.confirmRules ? (
               <ConfirmInstructions
@@ -723,7 +753,7 @@ function TextSetting(props: {
                 disabled={busy || bytes > props.max}
                 onClick={() => void save()}
               >
-                Enregistrer
+                {projectText("save")}
               </button>
             )}
           </>
@@ -746,7 +776,7 @@ function Memory(props: {
   const { roomy } = useScreen();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const waiting = props.loadError ?? "Lecture du dossier…";
+  const waiting = props.loadError ?? projectText("readingFolder");
   const link = async () => {
     setBusy(true);
     setError(undefined);
@@ -760,17 +790,17 @@ function Memory(props: {
   };
   return (
     <>
-      {roomy && <h2>Mémoire</h2>}
+      {roomy && <h2>{tr("memory")}</h2>}
       {setup && <RuleReview projectId={projectId} refresh={props.refresh} />}
       {setup?.rules.tooBig ? (
         <>
-          <h4>Consignes pour les agents</h4>
-          <Row label="AGENTS.md" sub="Trop gros pour être modifié ici" />
+          <h4>{projectText("instructionsAgents")}</h4>
+          <Row label="AGENTS.md" sub={projectText("tooLargeEditedHere")} />
         </>
       ) : (
         <TextSetting
           key={`rules${setup ? "" : "-wait"}`}
-          title="Consignes pour les agents"
+          title={projectText("instructionsAgents")}
           aside={
             <span className="ppfile">
               <I n="file" s={13} />
@@ -778,7 +808,7 @@ function Memory(props: {
             </span>
           }
           confirmRules
-          label="Contenu de AGENTS.md"
+          label={projectText("contentsAgentsMd")}
           saved={setup?.rules.text ?? ""}
           disabled={!setup}
           placeholder={setup ? "AGENTS.md" : waiting}
@@ -799,14 +829,14 @@ function Memory(props: {
           label="Claude Code"
           sub={
             setup.claude === "imports"
-              ? "Lit AGENTS.md par CLAUDE.md"
+              ? projectText("readsAgentsMdThroughClaude")
               : setup.claude === "missing"
-                ? "Lit CLAUDE.md, pas AGENTS.md"
-                : "CLAUDE.md n'importe pas AGENTS.md"
+                ? projectText("readsClaudeMdNotAgents")
+                : projectText("claudeMdDoesNotImport")
           }
         >
           {setup.claude === "imports" ? (
-            <span className="ppok">Relié</span>
+            <span className="ppok">{projectText("linked")}</span>
           ) : (
             setup.rules.exists && (
               <button
@@ -816,7 +846,7 @@ function Memory(props: {
                 disabled={busy}
                 onClick={() => void link()}
               >
-                Relier
+                {projectText("link")}
               </button>
             )
           )}
@@ -824,21 +854,23 @@ function Memory(props: {
       )}
       {setup?.uncommitted && (
         <Row
-          label="Pas encore commité"
+          label={projectText("notCommittedYet")}
           sub={<span className="mono">{setup.uncommitted.join(", ")}</span>}
         />
       )}
       {error && <p className="snone mer">{error}</p>}
       <TextSetting
         key={`memory${setup ? "" : "-wait"}`}
-        title="Mémoire partagée"
+        title={projectText("sharedMemory")}
         aside={
-          setup?.memory.updatedAt ? `Mise à jour ${agoText(setup.memory.updatedAt)}` : undefined
+          setup?.memory.updatedAt
+            ? projectText("update", agoText(setup.memory.updatedAt))
+            : undefined
         }
-        label="Mémoire partagée du projet"
+        label={projectText("projectsSharedMemory")}
         saved={setup?.memory.text ?? ""}
         disabled={!setup}
-        placeholder={setup ? "Décisions, conventions, pièges connus" : waiting}
+        placeholder={setup ? projectText("decisionsConventionsKnownPitfalls") : waiting}
         max={MAX_PROJECT_MEMORY}
         onSave={(text) =>
           change({ type: "project.saveMemory", requestId: newId(), projectId, text })
@@ -850,7 +882,7 @@ function Memory(props: {
       ) : (
         <p className="snone">{waiting}</p>
       )}
-      <h4>Commandes</h4>
+      <h4>{tr("commands")}</h4>
       {setup ? (
         <CommandsTab
           setup={setup}
@@ -892,17 +924,17 @@ function Environment(props: {
     const except = server.exceptProjectIds ?? [];
     if (!server.projectIds) {
       return !except.length
-        ? "Tous les projets"
+        ? tr("allProjects")
         : except.length === 1 && except[0] === project.id
-          ? "Tous sauf ce projet"
-          : `Tous sauf ${except.length} projet${except.length > 1 ? "s" : ""}`;
+          ? projectText("allExceptProject")
+          : projectCount("allExceptProjects", except.length, except.length);
     }
     const n = server.projectIds.length;
     return n === 0
-      ? "Aucun projet"
+      ? tr("noProject")
       : n === 1 && server.projectIds[0] === project.id
-        ? "Ce projet"
-        : `${n} projet${n > 1 ? "s" : ""}`;
+        ? projectText("project2")
+        : projectCount("projects", n, n);
   };
   // A locked project's own servers are not shown here.
   const servers = props.mcpServers.filter(
@@ -910,8 +942,8 @@ function Environment(props: {
   );
   return (
     <>
-      {roomy && <h2>Environnement</h2>}
-      <h4>Dépôt</h4>
+      {roomy && <h2>{projectText("environment")}</h2>}
+      <h4>{projectText("repository")}</h4>
       <div className="ppbox">
         <div className="ppi">
           <span className="ppii">
@@ -938,10 +970,10 @@ function Environment(props: {
             <span className="ppii">
               <I n="refresh" s={16} />
             </span>
-            <span className="ppit">Mettre à jour depuis GitHub</span>
+            <span className="ppit">{projectText("updateGithub")}</span>
             <Toggle
               on={project.autoPull !== false}
-              label="Mettre à jour depuis GitHub"
+              label={projectText("updateGithub")}
               onChange={(on) =>
                 connection.send({ type: "project.setAutoPull", projectId: project.id, on })
               }
@@ -953,10 +985,10 @@ function Environment(props: {
             <span className="ppii">
               <I n="merge" s={16} />
             </span>
-            <span className="ppit">Supprimer la branche après la fusion</span>
+            <span className="ppit">{projectText("deleteBranchAfterMerging")}</span>
             <Toggle
               on={project.deleteMerged !== false}
-              label="Supprimer la branche après la fusion"
+              label={projectText("deleteBranchAfterMerging")}
               onChange={(on) =>
                 connection.send({ type: "project.setDeleteMerged", projectId: project.id, on })
               }
@@ -969,12 +1001,12 @@ function Environment(props: {
               <I n="pr" s={16} />
             </span>
             <span className="ppit">
-              Relire automatiquement les PR
-              <small>Publie le statut « MoonAgentic Review » et la synthèse sur GitHub</small>
+              {projectText("reviewPrsAutomatically")}
+              <small>{projectText("publishesMoonagenticReviewStatusSummary")}</small>
             </span>
             <Toggle
               on={!!project.autoReview}
-              label="Relire automatiquement les PR"
+              label={projectText("reviewPrsAutomatically")}
               onChange={(on) =>
                 connection.send({ type: "project.setAutoReview", projectId: project.id, on })
               }
@@ -982,7 +1014,7 @@ function Environment(props: {
           </div>
         )}
       </div>
-      <h4>Serveurs MCP</h4>
+      <h4>{tr("mcpServers")}</h4>
       <div className="ppbox">
         {servers.map((server) => (
           <div className="ppi" key={server.id}>
@@ -991,18 +1023,20 @@ function Environment(props: {
             </span>
             <span className="ppit">
               {server.name}
-              <small>{server.enabled ? scope(server) : `${scope(server)} · désactivé`}</small>
+              <small>
+                {server.enabled ? scope(server) : projectText("turnedOff", scope(server))}
+              </small>
             </span>
             {server.enabled ? (
               <Toggle
                 on={mcpReaches(server, project.id)}
-                label={`${server.name} dans ce projet`}
+                label={projectText("project3", server.name)}
                 onChange={(on) => toggle(server, on)}
               />
             ) : (
               <span className="ppir">
                 <span className="ppst off" />
-                Désactivé
+                {projectText("turnedOff2")}
               </span>
             )}
           </div>
@@ -1011,7 +1045,7 @@ function Environment(props: {
           <span className="ppii">
             <I n="plus" s={16} />
           </span>
-          <span className="ppit">Ajouter un serveur</span>
+          <span className="ppit">{tr("addServer")}</span>
         </button>
       </div>
     </>
@@ -1021,14 +1055,14 @@ function Environment(props: {
 /** What a thread is at, in a word, and its dot's tint. */
 const stateOf = (t: Thread): [string, string] =>
   t.archived
-    ? ["terminé", "ok"]
+    ? [projectText("done"), "ok"]
     : t.status === "waiting"
       ? ["t'attend", "w"]
       : t.status === "running"
-        ? ["en cours", "ac"]
+        ? [tr("underway"), "ac"]
         : t.status === "error"
-          ? ["erreur", "er"]
-          : ["au repos", ""];
+          ? [projectText("error"), "er"]
+          : [projectText("idle"), ""];
 
 /** How many threads the table shows before « Afficher les autres ». */
 const SHOWN_THREADS = 5;
@@ -1068,11 +1102,11 @@ function Usage(props: {
   const made = (t: Thread) => {
     const parts: string[] = [];
     if (t.pr) {
-      parts.push(`PR #${t.pr.number}${t.pr.state === "merged" ? " fusionnée" : ""}`);
+      parts.push(`PR #${t.pr.number}${t.pr.state === "merged" ? projectText("merged") : ""}`);
       if (t.pr.additions !== undefined) parts.push(`+${t.pr.additions} −${t.pr.deletions ?? 0}`);
     }
     const files = mine?.filter((a) => a.threadId === t.id).length ?? 0;
-    if (files) parts.push(`${files} artefact${files > 1 ? "s" : ""}`);
+    if (files) parts.push(projectCount("artifacts", files, files));
     return parts.join(" · ") || "—";
   };
   // The threads at work first, then the most recent.
@@ -1084,15 +1118,15 @@ function Usage(props: {
     routeName(agents, { agentId: t.agentId, ...(t.model ? { model: t.model } : {}) }) ?? "";
   return (
     <>
-      {roomy && <h2>Utilisation</h2>}
+      {roomy && <h2>{tr("usage")}</h2>}
       <div className="ppstats">
         <div>
           <b>{done}</b>
-          <span>Fils terminés</span>
+          <span>{projectText("finishedThreads")}</span>
         </div>
         <div>
           <b>{atWork}</b>
-          <span>Fils en cours</span>
+          <span>{projectText("threadsProgress")}</span>
         </div>
         <div>
           <b>{prs.length}</b>
@@ -1104,27 +1138,27 @@ function Usage(props: {
               <span className="pl">+{thousands(added)}</span>{" "}
               <span className="mn">−{thousands(removed)}</span>
             </b>
-            <span>Modifications du code</span>
+            <span>{projectText("codeChanges")}</span>
           </div>
         )}
         {mine && (
           <div>
             <b>{mine.length}</b>
-            <span>Artefacts</span>
+            <span>{tr("artifacts")}</span>
           </div>
         )}
       </div>
       {threads.length > 0 && (
         <>
-          <h4>Fils de discussion</h4>
+          <h4>{tr("chatThreads")}</h4>
           {roomy ? (
             <table className="pptb">
               <thead>
                 <tr>
-                  <th>Fil</th>
-                  <th>Réalisations</th>
-                  <th>Modèle</th>
-                  <th>État</th>
+                  <th>{tr("termThread")}</th>
+                  <th>{projectText("achievements")}</th>
+                  <th>{tr("model")}</th>
+                  <th>{projectText("status")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1180,7 +1214,7 @@ function Usage(props: {
           )}
           {!all && sorted.length > SHOWN_THREADS && (
             <button type="button" className="ppmore" onClick={() => setAll(true)}>
-              Afficher les {sorted.length - SHOWN_THREADS} autres
+              {projectText("showOthers", sorted.length - SHOWN_THREADS)}
             </button>
           )}
         </>
@@ -1224,21 +1258,22 @@ function Advanced(props: {
   };
   return (
     <>
-      {roomy && <h2>Avancée</h2>}
+      {roomy && <h2>{projectText("advanced")}</h2>}
       <div className="ppbox ppadv">
         <div className="ppi">
           <span className="ppii">
             <I n="clock" s={16} />
           </span>
           <span className="ppit">
-            Activité des missions<small>Contrôler les arrêts et reprendre une sélection</small>
+            {projectText("missionActivity")}
+            <small>{projectText("checkWhatStoppedResumeSelection")}</small>
           </span>
           <button
             type="button"
             className="ppbt act"
             onClick={() => openMissionDesk(project.id, undefined, true)}
           >
-            Suivre
+            {projectText("watch")}
           </button>
         </div>
         <div className="ppi">
@@ -1246,12 +1281,15 @@ function Advanced(props: {
             <I n={project.paused ? "play" : "pause"} s={16} />
           </span>
           <span className="ppit">
-            {project.paused ? "Reprendre le projet" : "Mettre le projet en pause"}
+            {project.paused ? projectText("resumeProject") : projectText("pauseProject")}
             <small>
               <span className={`ppst${project.paused ? " off" : ""}`} />{" "}
               {project.paused
-                ? "En pause"
-                : `Actif${atWork ? ` · ${atWork} fil${atWork > 1 ? "s" : ""} au travail` : ""}`}
+                ? tr("paused")
+                : projectText(
+                    "active",
+                    atWork ? projectCount("threadsWorking", atWork, atWork) : "",
+                  )}
             </small>
           </span>
           <button
@@ -1259,19 +1297,19 @@ function Advanced(props: {
             className={`ppbt act${project.paused ? " on" : ""}`}
             onClick={() => askAll(!project.paused)}
           >
-            {project.paused ? "Reprendre" : "Pause"}
+            {project.paused ? tr("resume") : "Pause"}
           </button>
         </div>
         {confirmAll === !project.paused && (
           <div className="detail-card">
             <p>
               {confirmAll
-                ? "Demander l’arrêt global des fils actifs ? Les outils externes peuvent continuer. Consulte Activité pour le contrôle sélectif."
-                : "Réactiver le projet et les files automatiques ? Les suspensions individuelles restent en place."}
+                ? projectText("askAllActiveThreadsStop")
+                : projectText("turnProjectAutomaticQueuesBack")}
             </p>
             <div className="detail-actions">
               <button type="button" className="b2 soft press" onClick={() => askAll(undefined)}>
-                Annuler
+                {tr("cancel")}
               </button>
               <button
                 type="button"
@@ -1285,7 +1323,7 @@ function Advanced(props: {
                   askAll(undefined);
                 }}
               >
-                Confirmer
+                {projectText("confirm")}
               </button>
             </div>
           </div>
@@ -1295,11 +1333,11 @@ function Advanced(props: {
             <I n="refresh" s={16} />
           </span>
           <span className="ppit">
-            Redémarrer le coordinateur
+            {projectText("restartCoordinator")}
             <small>
               {coordinator
-                ? `${routeName(props.agents, coordinator) ?? "Coordinateur"} · ${coordinatorBusy ? "au travail" : "au repos"}`
-                : "Pas encore lancé"}
+                ? `${routeName(props.agents, coordinator) ?? tr("coordinator")} · ${coordinatorBusy ? projectText("working") : projectText("idle")}`
+                : projectText("notRunYet")}
             </small>
           </span>
           <button
@@ -1308,7 +1346,7 @@ function Advanced(props: {
             disabled={!coordinator || restarting}
             onClick={() => void restart()}
           >
-            {restarting ? "Redémarrage…" : "Redémarrer"}
+            {restarting ? projectText("restarting") : projectText("restart")}
           </button>
         </div>
         <div className="ppi">
@@ -1316,9 +1354,11 @@ function Advanced(props: {
             <I n="archive" s={16} />
           </span>
           <span className="ppit">
-            Archiver la conversation
+            {projectText("archiveConversation")}
             <small>
-              {coordinator ? `Depuis le ${dayOf(coordinator.createdAt)}` : "Pas encore lancé"}
+              {coordinator
+                ? projectText("since", dayOf(coordinator.createdAt))
+                : projectText("notRunYet")}
             </small>
           </span>
           <button
@@ -1327,9 +1367,9 @@ function Advanced(props: {
             disabled={!coordinator}
             onClick={() =>
               props.onConfirm({
-                title: "Archiver la conversation ?",
+                title: projectText("archiveConversation2"),
                 text: "",
-                action: "Archiver",
+                action: tr("archive"),
                 run: async () => {
                   await connection.ask(
                     { type: "coordinator.archive", requestId: newId(), projectId: project.id },
@@ -1339,7 +1379,7 @@ function Advanced(props: {
               })
             }
           >
-            Archiver
+            {tr("archive")}
           </button>
         </div>
         <div className="ppi">
@@ -1347,11 +1387,11 @@ function Advanced(props: {
             <I n="lock" s={16} />
           </span>
           <span className="ppit">
-            Verrouiller par code
-            <small>Code de l'app</small>
+            {tr("lockWithCode")}
+            <small>{projectText("appCode")}</small>
           </span>
           <button type="button" className="ppbt act" onClick={props.onLock}>
-            Verrouiller
+            {projectText("lock")}
           </button>
         </div>
       </div>
@@ -1400,7 +1440,7 @@ function FallbackPane(props: {
     if (
       !connection.send({ type: "agent.discover", agentId: agent.id, projectId: props.projectId })
     ) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     setAsked((was) => ({ ...was, [agent.id]: agent.check?.at ?? null }));
@@ -1428,25 +1468,25 @@ function FallbackPane(props: {
       )}
       <div className="ins">
         <button className="it" onClick={() => setSimulate(true)}>
-          <span className="tx">Simuler une limite</span>
+          <span className="tx">{projectText("simulateLimit")}</span>
         </button>
         <div className="it ro">
-          <span className="tx">Passer au secours</span>
+          <span className="tx">{projectText("switchFallback")}</span>
           <button
             className="tog"
             role="switch"
             aria-checked={fallback.on}
-            aria-label="Passer au secours"
+            aria-label={projectText("switchFallback")}
             onClick={() => onChange({ ...fallback, on: !fallback.on })}
           />
         </div>
         <div className="it ro">
-          <span className="tx">Revenir quand le quota repart</span>
+          <span className="tx">{projectText("comeBackWhenQuotaResets")}</span>
           <button
             className="tog"
             role="switch"
             aria-checked={fallback.back}
-            aria-label="Revenir quand le quota repart"
+            aria-label={projectText("comeBackWhenQuotaResets")}
             onClick={() => onChange({ ...fallback, back: !fallback.back })}
           />
         </div>
@@ -1454,7 +1494,7 @@ function FallbackPane(props: {
       <div className={fallback.on ? "" : "fboff"}>
         {missing.length > 0 && (
           <>
-            <div className="gl2">Hors catalogue</div>
+            <div className="gl2">{projectText("notCatalog")}</div>
             <div className="ins">
               {missing.map(({ agentId, model }) => {
                 const name = agents.find((a) => a.id === agentId)?.name ?? agentId;
@@ -1463,7 +1503,7 @@ function FallbackPane(props: {
                     key={JSON.stringify([agentId, model])}
                     className="it fva"
                     disabled={!fallback.on}
-                    aria-label={`Retirer ${model} de ${name} des modèles de secours`}
+                    aria-label={projectText("removeFallbackModels", model, name)}
                     onClick={() => toggle(agentId, model)}
                   >
                     <span className="tx">
@@ -1471,7 +1511,7 @@ function FallbackPane(props: {
                       <small>{name}</small>
                     </span>
                     <span className="fvr">{rankOf(agentId, model) + 1}</span>
-                    <span className="lk">Retirer</span>
+                    <span className="lk">{tr("remove")}</span>
                   </button>
                 );
               })}
@@ -1485,26 +1525,28 @@ function FallbackPane(props: {
               <span className="sp" />
               {reading(agent) ? (
                 <span className="ppill" role="status">
-                  {agent.models ? "Actualisation…" : "Lecture des modèles…"}
+                  {agent.models ? tr("refreshing") : tr("fetchingModels")}
                 </span>
               ) : (
                 <button className="lk" onClick={() => discover(agent)}>
                   {agent.models
-                    ? "Actualiser"
+                    ? tr("refresh")
                     : agent.modelsError
-                      ? "Réessayer"
-                      : "Lire ses modèles"}
+                      ? tr("retry")
+                      : tr("fetchModels")}
                 </button>
               )}
             </div>
             {agent.modelsError && !reading(agent) && (
               <p className="snone mer" role="alert">
-                {agent.models ? "Échec de l’actualisation. Liste en cache." : "Modèles illisibles."}{" "}
+                {agent.models
+                  ? projectText("couldntRefreshShowingCachedList")
+                  : projectText("modelsCantRead")}{" "}
                 {agent.modelsError}
               </p>
             )}
             {agent.models?.length === 0 && !agent.modelsError && (
-              <p className="snone">Pas de choix de modèle</p>
+              <p className="snone">{tr("noModelChoice")}</p>
             )}
             {!!agent.models?.length && (
               <div className="ins">
@@ -1550,13 +1592,13 @@ const sendLook = (projectId: string, icon: string | undefined, color: ProjectCol
 /** What a project's icon is called: its folder, one of the drawn icons, or what was typed. */
 const iconName = (icon: string | undefined) => {
   const drawn = projectIconName(icon);
-  return !icon ? "Dossier" : drawn ? PROJECT_ICONS[drawn][0] : icon;
+  return !icon ? tr("folder") : drawn ? projectIconLabel(drawn) : icon;
 };
 
 /** The tints a project can take; the one it has takes it back to the usual tint. */
 function Swatches({ project }: { project: Project }) {
   return (
-    <div className="sw" role="radiogroup" aria-label="Couleur">
+    <div className="sw" role="radiogroup" aria-label={projectText("color")}>
       {PROJECT_COLORS.map((color) => (
         <button
           key={color}
@@ -1606,22 +1648,22 @@ function IconPane({ project }: { project: Project }) {
       <label className="fld ipq">
         <I n="search" s={19} />
         <input
-          aria-label="Chercher une icône"
-          placeholder="Chercher"
+          aria-label={projectText("searchIcon")}
+          placeholder={tr("find")}
           value={query}
           autoComplete="off"
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
       <div className={`ins${tint}`}>
-        <div className="ipk" role="radiogroup" aria-label="Icône">
+        <div className="ipk" role="radiogroup" aria-label={projectText("icon")}>
           {showFolder && (
             <button
               type="button"
               role="radio"
               aria-checked={!current}
-              aria-label="Dossier"
-              title="Dossier"
+              aria-label={tr("folder")}
+              title={tr("folder")}
               onClick={() => keep("")}
             >
               <I n="folder" s={22} />
@@ -1633,8 +1675,8 @@ function IconPane({ project }: { project: Project }) {
               type="button"
               role="radio"
               aria-checked={current === PROJECT_ICON_PREFIX + name}
-              aria-label={PROJECT_ICONS[name][0]}
-              title={PROJECT_ICONS[name][0]}
+              aria-label={projectIconLabel(name)}
+              title={projectIconLabel(name)}
               onClick={() => keep(PROJECT_ICON_PREFIX + name)}
             >
               <svg width={22} height={22} aria-hidden="true">
@@ -1643,7 +1685,7 @@ function IconPane({ project }: { project: Project }) {
             </button>
           ))}
         </div>
-        {found.length === 0 && !showFolder && <p className="snone">Aucune icône</p>}
+        {found.length === 0 && !showFolder && <p className="snone">{projectText("noIcon")}</p>}
       </div>
     </>
   );
@@ -1691,18 +1733,20 @@ function Editor(props: {
   };
   return (
     <form className="pse" onSubmit={submit} aria-label={props.label}>
-      <div className="gl2">Nom</div>
+      <div className="gl2">{projectText("name")}</div>
       <label className="fld">
         <input
           className="mono"
-          aria-label="Nom"
+          aria-label={projectText("name")}
           value={draft.name}
           autoFocus
           onChange={(e) => setDraft({ ...draft, name: e.target.value.trim() })}
         />
       </label>
       {draft.name && problem && <p className="snone mer">{problem}</p>}
-      <div className="gl2">Description{props.descriptionNeeded ? "" : " (facultative)"}</div>
+      <div className="gl2">
+        Description{props.descriptionNeeded ? "" : projectText("optionalMark")}
+      </div>
       <label className="fld">
         <input
           aria-label="Description"
@@ -1729,14 +1773,14 @@ function Editor(props: {
           setDraft={(text) => setDraft({ ...draft, text })}
         />
       )}
-      {!fits(draft.text) && <p className="snone mer">Texte trop long</p>}
+      {!fits(draft.text) && <p className="snone mer">{projectText("textTooLong")}</p>}
       {error && <p className="snone mer">{error}</p>}
       <div className="cfa">
         <button className="b2 ink press" disabled={busy || !!problem || missing}>
-          Enregistrer
+          {projectText("save")}
         </button>
         <button type="button" className="b2 soft press" onClick={props.onCancel}>
-          Annuler
+          {tr("cancel")}
         </button>
       </div>
     </form>
@@ -1755,11 +1799,11 @@ function CommandsTab(props: {
   if (editing) {
     return (
       <Editor
-        label={editing.previous ? `Modifier /${editing.previous}` : "Nouvelle commande"}
+        label={editing.previous ? projectText("edit", editing.previous) : projectText("newCommand")}
         draft={editing.draft}
         problemFor={(name) => commandProblem(name, commands, editing.previous)}
-        textLabel="Message envoyé à l'agent"
-        textHint="$ARGUMENTS reprend ce que tu tapes après la commande."
+        textLabel={projectText("messageSentAgent")}
+        textHint={projectText("argumentsStandsWhatTypeAfter")}
         onSave={async (draft) => {
           await props.change({
             type: "project.saveCommand",
@@ -1782,7 +1826,7 @@ function CommandsTab(props: {
         <div key={c.name} className="it ro">
           <button
             className="mpick"
-            aria-label={`Modifier /${c.name}`}
+            aria-label={projectText("edit", c.name)}
             onClick={() =>
               setEditing({
                 previous: c.name,
@@ -1797,12 +1841,12 @@ function CommandsTab(props: {
           </button>
           <button
             className="mini"
-            aria-label={`Supprimer /${c.name}`}
+            aria-label={projectText("delete", c.name)}
             onClick={() =>
               props.onConfirm({
-                title: `Supprimer /${c.name} ?`,
-                text: "Son fichier est retiré du dossier du projet",
-                action: "Supprimer",
+                title: projectText("delete2", c.name),
+                text: projectText("fileRemovedProjectFolder"),
+                action: tr("removeForever"),
                 run: () =>
                   props.change({
                     type: "project.removeCommand",
@@ -1813,7 +1857,7 @@ function CommandsTab(props: {
               })
             }
           >
-            Supprimer
+            {tr("removeForever")}
           </button>
         </div>
       ))}
@@ -1822,7 +1866,7 @@ function CommandsTab(props: {
         onClick={() => setEditing({ draft: { name: "", description: "", text: "" } })}
       >
         <I n="plus" s={18} />
-        <span className="tx">Nouvelle commande</span>
+        <span className="tx">{projectText("newCommand")}</span>
       </button>
     </div>
   );
@@ -1849,13 +1893,13 @@ function SkillsTab(props: {
   if (editing) {
     return (
       <Editor
-        label={editing.skill ? `Modifier ${editing.skill.name}` : "Nouvelle skill"}
+        label={editing.skill ? projectText("edit2", editing.skill.name) : projectText("newSkill")}
         draft={editing.draft}
         problemFor={(name) => skillProblem(name, skills, editing.skill)}
         bench
         descriptionNeeded
         textLabel="Instructions"
-        textHint="Ce que l'agent suit quand tu l'appelles avec $ ou quand elle sert."
+        textHint={projectText("whatAgentFollowsWhenCall")}
         onSave={async (draft) => {
           await props.change({
             type: "project.saveSkill",
@@ -1902,7 +1946,7 @@ function SkillsTab(props: {
           onClick={() => setEditing({ draft: { name: "", description: "", text: "" } })}
         >
           <I n="edit" s={18} />
-          <span className="tx">Nouvelle skill</span>
+          <span className="tx">{projectText("newSkill")}</span>
         </button>
       </div>
     </>

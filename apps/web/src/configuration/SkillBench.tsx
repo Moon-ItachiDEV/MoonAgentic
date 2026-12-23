@@ -1,3 +1,6 @@
+import { said } from "../i18n/messages/shared.ts";
+import { profilesText } from "../i18n/messages/profiles.ts";
+import { tr } from "../i18n/text.ts";
 import { useState } from "react";
 import {
   formatExamples,
@@ -28,7 +31,7 @@ export function DraftBench(props: {
   return (
     <>
       <button className="b2 soft press" type="button" onClick={() => setOpen(true)}>
-        Tester la skill hors ligne
+        {profilesText("testSkillOffline")}
       </button>
       {open && (
         <SkillBench
@@ -39,7 +42,7 @@ export function DraftBench(props: {
             ...skillExamples(props.installed),
           }}
           draftExamples={skillExamples(props.draft)}
-          versions="Enregistrée → brouillon"
+          versions={profilesText("savedDraft")}
           onAttach={(raw) => {
             props.setDraft(withExamples(props.draft, readExamples(raw)));
             setOpen(false);
@@ -80,25 +83,33 @@ export function SkillBench(props: {
       setReport(replaySkill(trial, readExamples(raw)));
       setIssue("");
     } catch (e) {
-      setIssue((e as Error).message);
+      setIssue(said((e as Error).message));
       setReport(undefined);
     }
     setAccept(false);
   }
   const warning =
     !report || report.some((row) => row.before.status !== "pass" || row.after.status !== "pass");
-  const status = (s: string) => (s === "pass" ? "Conforme" : s === "fail" ? "Écart" : "Inconnu");
+  const status = (s: string) =>
+    s === "pass"
+      ? profilesText("compliant")
+      : s === "fail"
+        ? profilesText("gap")
+        : tr("compareModelsUnknown");
   return (
-    <Sheet open tall onClose={props.onClose} title="Banc d’essai de la skill" sub={props.versions}>
+    <Sheet
+      open
+      tall
+      onClose={props.onClose}
+      title={profilesText("skillTestBench")}
+      sub={props.versions}
+    >
       <div className="detail-page">
-        <p>
-          Simulation locale des entrées et sorties déclarées. Aucun modèle, outil ou script lancé.
-          Cet essai ne garantit ni le comportement réel ni l’innocuité des fichiers.
-        </p>
+        <p>{profilesText("localSimulationDeclaredInputsOutputs")}</p>
         {(
           [
-            ["Avant", trial.installed],
-            ["Après", trial.candidate],
+            [profilesText("before2"), trial.installed],
+            [profilesText("after2"), trial.candidate],
           ] as const
         ).map(([label, c]) => (
           <section className="detail-card" key={label}>
@@ -106,41 +117,31 @@ export function SkillBench(props: {
             {c ? (
               <pre>{JSON.stringify(c, null, 2)}</pre>
             ) : (
-              <p>Contrat absent ou ambigu · compatibilité inconnue</p>
+              <p>{profilesText("contractMissingAmbiguousCompatibilityUnknown")}</p>
             )}
           </section>
         ))}
         <details>
-          <summary>Déclarer un contrat et des exemples</summary>
-          <p>
-            Dans SKILL.md, les champs de sortie peuvent référencer input.nom, mock.retour ou
-            mock.retour.nom. La phrase isolée « Répondre avec la clé resultat. » reprend aussi le
-            retour simulé.
-          </p>
+          <summary>{profilesText("declareContractExamples")}</summary>
+          <p>{profilesText("skillMdOutputFieldsCan")}</p>
           <pre>{"~~~moonagentic-contract\n" + JSON.stringify(contract, null, 2) + "\n~~~"}</pre>
-          <p>
-            Les exemples viennent du bloc moonagentic-examples installé ou du fichier exemple.json
-            installé lors d’une mise à jour. La proposition ne peut pas remplacer les attentes du
-            test.
-          </p>
+          <p>{profilesText("examplesComeInstalledMoonagenticExamples")}</p>
         </details>
         {trial.invalidExamples && (
-          <p role="alert">Exemples installés illisibles ou sensibles. Vérifie-les manuellement.</p>
+          <p role="alert">{profilesText("installedExamplesUnreadableSensitiveCheck")}</p>
         )}
         {props.draftExamples?.invalidExamples && (
-          <p role="alert">
-            Les exemples du brouillon sont illisibles. Vérifie le bloc moonagentic-examples.
-          </p>
+          <p role="alert">{profilesText("draftsExamplesCantReadCheck")}</p>
         )}
         {draft && draft !== installed && (
           <p>
             {raw === draft
-              ? "Exemples du brouillon local."
-              : "Le brouillon contient d’autres exemples."}
+              ? profilesText("examplesLocalDraft")
+              : profilesText("draftContainsOtherExamples")}
           </p>
         )}
         <label>
-          Exemples JSON · données fictives uniquement
+          {profilesText("jsonExamplesFictitiousDataOnly")}
           <textarea
             rows={7}
             spellCheck={false}
@@ -154,12 +155,12 @@ export function SkillBench(props: {
         <div className="detail-actions">
           {installed && installed !== raw && (
             <button type="button" className="b2 soft press" onClick={() => setExamples(installed)}>
-              Reprendre les exemples installés
+              {profilesText("useInstalledExamplesAgain")}
             </button>
           )}
           {draft && draft !== installed && draft !== raw && (
             <button type="button" className="b2 soft press" onClick={() => setExamples(draft)}>
-              Charger les exemples du brouillon
+              {profilesText("loadDraftsExamples")}
             </button>
           )}
           {!raw && (
@@ -168,39 +169,44 @@ export function SkillBench(props: {
               className="b2 soft press"
               onClick={() => setExamples(JSON.stringify([demo], null, 2))}
             >
-              Charger un exemple fictif
+              {profilesText("loadFictitiousExample")}
             </button>
           )}
           <button type="button" className="b2 ink press" disabled={!raw.trim()} onClick={run}>
-            Simuler sans envoi
+            {profilesText("simulateWithoutSending")}
           </button>
         </div>
         {issue && <p role="alert">{issue}</p>}
         {report && (
           <>
             <h3 role="status">
-              {report.filter((x) => x.breaking).length} rupture(s) sur {report.length} ·{" "}
-              {report.filter((x) => x.after.status === "pass").length} conforme(s) après
+              {profilesText(
+                "breakSOutCompliantAfter",
+                report.filter((x) => x.breaking).length,
+                report.length,
+                report.filter((x) => x.after.status === "pass").length,
+              )}
             </h3>
             {report.map(({ example, before, after, breaking }, i) => (
               <article className="detail-card" key={i}>
                 <h4>
-                  Essai {i + 1} · v{example.version} · {example.mock.outil}
-                  {breaking ? " · Incompatible" : ""}
+                  {profilesText(
+                    "trialV",
+                    i + 1,
+                    example.version,
+                    example.mock.outil,
+                    breaking ? " · Incompatible" : "",
+                  )}
                 </h4>
                 <p>
-                  Entrées · {JSON.stringify(example.input)}
+                  {profilesText("inputs", JSON.stringify(example.input))}
                   <br />
-                  Retour fictif · {JSON.stringify(example.mock.retour)}
+                  {profilesText("fictitiousReturn", JSON.stringify(example.mock.retour))}
                   <br />
-                  Attendu · {JSON.stringify(example.expected)}
+                  {tr("benchExpectation", JSON.stringify(example.expected))}
                 </p>
-                <p>
-                  Avant · {status(before.status)} · {before.detail}
-                </p>
-                <p>
-                  Après · {status(after.status)} · {after.detail}
-                </p>
+                <p>{profilesText("before3", status(before.status), said(before.detail))}</p>
+                <p>{profilesText("after3", status(after.status), said(after.detail))}</p>
               </article>
             ))}
             {props.onAttach && (
@@ -211,21 +217,18 @@ export function SkillBench(props: {
                   try {
                     props.onAttach?.(raw);
                   } catch (e) {
-                    setIssue((e as Error).message);
+                    setIssue(said((e as Error).message));
                   }
                 }}
               >
-                Joindre les exemples au brouillon
+                {profilesText("attachExamplesDraft")}
               </button>
             )}
           </>
         )}
         {props.onApply && (
           <>
-            <p>
-              L’installation récupère de nouveau le dépôt et remplace les fichiers de la skill pour
-              les agents concernés.
-            </p>
+            <p>{profilesText("installingFetchesRepositoryAgainReplaces")}</p>
             {warning && (
               <label className="check-line">
                 <input
@@ -233,17 +236,17 @@ export function SkillBench(props: {
                   checked={accept}
                   onChange={(e) => setAccept(e.target.checked)}
                 />
-                J’accepte d’installer malgré les écarts ou l’absence de preuve.
+                {profilesText("iAgreeInstallDespiteGaps")}
               </label>
             )}
-            {props.error && <p role="alert">{props.error}</p>}
+            {props.error && <p role="alert">{said(props.error)}</p>}
             <button
               type="button"
               className="b2 ink press"
               disabled={props.busy || (!!raw.trim() && !report) || (warning && !accept)}
               onClick={props.onApply}
             >
-              Installer cette révision
+              {profilesText("installRevision")}
             </button>
           </>
         )}
@@ -253,7 +256,7 @@ export function SkillBench(props: {
           disabled={props.busy}
           onClick={props.onClose}
         >
-          Retour
+          {tr("back")}
         </button>
       </div>
     </Sheet>

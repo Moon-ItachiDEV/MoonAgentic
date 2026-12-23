@@ -1,3 +1,6 @@
+import { region } from "../i18n/locale.ts";
+import { studioText } from "../i18n/messages/studio.ts";
+import { tr } from "../i18n/text.ts";
 import type { Artifact } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
@@ -14,9 +17,15 @@ import { Trials } from "./Trial.tsx";
 
 const tabs = {
   capture: "Capture",
-  inspect: "Annoter et comparer",
-  trial: "Avis à l’aveugle",
-  package: "Dossier hors ligne",
+  get inspect() {
+    return studioText("annotateCompare");
+  },
+  get trial() {
+    return studioText("blindOpinions");
+  },
+  get package() {
+    return studioText("offlineFolder");
+  },
 };
 type Tab = keyof typeof tabs;
 interface Props {
@@ -25,7 +34,7 @@ interface Props {
   version?: number;
   onClose: () => void;
 }
-const why = (e: unknown) => (e instanceof Error ? e.message : "Stockage indisponible.");
+const why = (e: unknown) => (e instanceof Error ? e.message : studioText("storageUnavailable"));
 export default function Studio({ artifact, url, version, onClose }: Props) {
   const { projectId, threadId } = artifact;
   const token = connection.getToken();
@@ -44,7 +53,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
     width: 390,
     height: 844,
     theme: "clair",
-    state: "Accueil",
+    state: tr("home"),
     environment: navigator.userAgent.slice(0, 200),
   });
   const asset = JSON.stringify([
@@ -54,7 +63,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
   ]);
   const label = version
     ? "Version " + version
-    : "Copie du " + new Date(artifact.mtime).toLocaleString();
+    : studioText("copy") + new Date(artifact.mtime).toLocaleString(region());
   const valid = () =>
     alive.current &&
     !appLock.locked() &&
@@ -104,7 +113,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
     try {
       const specs = { ...spec, state: spec.state.trim(), environment: spec.environment.trim() };
       if (!specs.state || !specs.environment)
-        throw Error("Précise l’état et l’environnement du rendu.");
+        throw Error(studioText("specifyStateEnvironmentRendering"));
       const start = {
         asset,
         threadId,
@@ -118,33 +127,33 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
       if (file)
         frame = {
           ...start,
-          source: "Capture importée · version déclarée",
+          source: studioText("importedCaptureDeclaredVersion"),
           ...(await renderImage(file)),
         };
       else {
         const resource = new URL(url, location.href);
         if (resource.origin !== location.origin || !resource.pathname.startsWith("/api/artifacts/"))
-          throw Error("Adresse de l’artefact inattendue.");
+          throw Error(studioText("unexpectedArtifactAddress"));
         const response = await fetch(resource, {
           credentials: "omit",
           referrerPolicy: "no-referrer",
           redirect: "error",
           cache: "no-store",
         });
-        if (!response.ok) throw Error("Réouvre l’artefact pour renouveler son accès.");
+        if (!response.ok) throw Error(studioText("openArtifactAgainRenewAccess"));
         if (artifact.kind === "html") {
           const rendered = await renderPage(await response.text(), specs);
           frame = {
             ...start,
             source: rendered.partial
-              ? "Rendu statique · géométrie partielle"
-              : "Rendu statique sans scripts ni ressources externes",
+              ? studioText("staticRenderingPartialGeometry")
+              : studioText("staticRenderingWithoutScriptsExternal"),
             ...rendered,
           };
         } else
           frame = {
             ...start,
-            source: "Image figée",
+            source: studioText("frozenImage"),
             ...(await renderImage(await response.blob(), specs)),
           };
       }
@@ -159,7 +168,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
   }
   const target = board?.frames.find((f) => f.id === id) ?? board?.frames.at(-1);
   return (
-    <Sheet open tall onClose={onClose} title="Atelier visuel" sub={project.name}>
+    <Sheet open tall onClose={onClose} title={tr("visualStudio")} sub={project.name}>
       <div className="detail-page">
         <div className="detail-actions">
           {(Object.keys(tabs) as Tab[]).map((k) => (
@@ -184,12 +193,9 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
             <h3>
               {artifactName(artifact)} · {label}
             </h3>
-            <small>
-              Planche locale du projet · {board.frames.length} captures conservées sur cet appareil
-              jusqu’à leur suppression.
-            </small>
+            <small>{studioText("localBoardProjectCapturesKept", board.frames.length)}</small>
             <label>
-              État à comparer
+              {studioText("stateCompare")}
               <input
                 value={spec.state}
                 maxLength={120}
@@ -198,7 +204,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
             </label>
             <div className="view-filters">
               <label>
-                Largeur (px)
+                {studioText("widthPx")}
                 <input
                   type="number"
                   value={spec.width || ""}
@@ -208,7 +214,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
                 />
               </label>
               <label>
-                Hauteur (px)
+                {studioText("heightPx")}
                 <input
                   type="number"
                   value={spec.height || ""}
@@ -218,38 +224,32 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
                 />
               </label>
               <label>
-                Thème
+                {tr("theme")}
                 <select
                   value={spec.theme}
                   onChange={(e) => setSpec({ ...spec, theme: e.target.value as Specs["theme"] })}
                 >
-                  <option>clair</option>
-                  <option>sombre</option>
+                  <option>{studioText("light")}</option>
+                  <option>{studioText("dark")}</option>
                 </select>
               </label>
             </div>
             <label>
-              Environnement
+              {studioText("environment")}
               <input
                 maxLength={240}
                 value={spec.environment}
                 onChange={(e) => setSpec({ ...spec, environment: e.target.value })}
               />
             </label>
-            {artifact.kind === "html" && (
-              <p>
-                Le rendu statique reprend les textes et styles intégrés. Les scripts, médias,
-                polices distantes et styles externes sont écartés. Pour un état interactif précis,
-                importe sa capture.
-              </p>
-            )}
+            {artifact.kind === "html" && <p>{studioText("staticRenderingUsesBuiltText")}</p>}
             {artifact.kind !== "pdf" && (
               <button className="b2 ink press" disabled={busy} onClick={() => create()}>
-                Figer ce rendu
+                {studioText("freezeRendering")}
               </button>
             )}
             <label>
-              Importer une capture de cette version
+              {studioText("importCaptureVersion")}
               <input
                 type="file"
                 accept="image/png,image/webp,image/jpeg"
@@ -261,18 +261,13 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
                 }}
               />
             </label>
-            <small>
-              L’import conserve les dimensions de l’image. Une simple image ne permet pas de mesurer
-              les rectangles de texte.
-            </small>
+            <small>{studioText("importingKeepsImagesSizePlain")}</small>
             {!!board.frames.length &&
               (discard ? (
                 <div className="detail-card">
-                  <p>
-                    Les captures, annotations et avis de ce projet seront effacés sur cet appareil.
-                  </p>
+                  <p>{studioText("projectsCapturesAnnotationsOpinionsWill")}</p>
                   <button className="b2 soft press" onClick={() => remove(false)}>
-                    Annuler
+                    {tr("cancel")}
                   </button>
                   <button
                     className="b2 ink press"
@@ -286,12 +281,12 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
                       }
                     }}
                   >
-                    Confirmer l’effacement local
+                    {studioText("confirmLocalErasure")}
                   </button>
                 </div>
               ) : (
                 <button className="detail-link" onClick={() => remove(true)}>
-                  Effacer la planche locale
+                  {studioText("eraseLocalBoard")}
                 </button>
               ))}
           </>
@@ -299,7 +294,7 @@ export default function Studio({ artifact, url, version, onClose }: Props) {
         {board && target && tab === "inspect" && (
           <>
             <label>
-              Capture cible
+              {studioText("targetCapture")}
               <select value={target.id} onChange={(e) => select(e.target.value)}>
                 {board.frames.map((f) => (
                   <option key={f.id} value={f.id}>

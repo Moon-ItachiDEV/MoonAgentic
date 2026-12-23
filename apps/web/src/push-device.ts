@@ -1,4 +1,5 @@
 // What Web Push needs to know of this device, with nothing else loaded: pure, to test.
+import { appText } from "./i18n/messages/app.ts";
 import { desktopShell } from "./desktop.ts";
 
 /**
@@ -40,14 +41,10 @@ export function mutedProjects(): string[] | undefined {
 export function pushError(e: unknown): Error {
   const message = e instanceof Error ? e.message : String(e);
   if (/push service/i.test(message)) {
-    return new Error(
-      "Le service push de ce navigateur ne répond pas : il n'en a pas (Brave, Chromium sans services Google) ou il est bloqué. Essaie Chrome, Edge, Firefox ou Safari.",
-    );
+    return new Error(appText("browsersPushServiceDoesNot"));
   }
   if (e instanceof Error && e.name === "NotAllowedError") {
-    return new Error(
-      "Notifications refusées par le navigateur pour ce site : autorise-les dans ses réglages.",
-    );
+    return new Error(appText("notificationsBlockedBrowserSiteAllow"));
   }
   return e instanceof Error ? e : new Error(message);
 }

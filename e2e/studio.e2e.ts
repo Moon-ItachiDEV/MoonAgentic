@@ -130,7 +130,7 @@ it(
       await page.reload();
       await open(page);
       await byBtn(desk, "Figer ce rendu").click();
-      await desk.getByText("0 chevauchements · débordement horizontal 0 px").waitFor();
+      await desk.getByText("0 chevauchement · débordement horizontal 0 px").waitFor();
       await desk
         .getByRole("combobox", { name: "Référence", exact: true })
         .selectOption({ index: 1 });

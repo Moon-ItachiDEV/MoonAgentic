@@ -1,4 +1,6 @@
-import { region } from "./i18n/locale.ts";
+import { updatesText, updatesCount } from "./i18n/messages/updates.ts";
+import { count, tr } from "./i18n/text.ts";
+import { number, region } from "./i18n/locale.ts";
 // MoonAgentic's own updates as the interface shows them: a small moon in the capsule at the top
 // right of every page, which stretches once to announce a version, the card it opens, and the
 // steps of an install on every screen. What the server says, nothing guessed.
@@ -23,7 +25,7 @@ export function lookFailure(app: AppInfo | null | undefined): string | undefined
   if (!app || app.kind === "other") return undefined;
   const u = app.update;
   if (u.state !== "failed" || u.version) return undefined;
-  return `Vérification impossible : ${u.error ?? "raison inconnue."}`;
+  return updatesText("couldntCheckUpdates", u.error ?? updatesText("unknownReason"));
 }
 
 /** The pill's words: what it is, and where it stands. */
@@ -33,8 +35,10 @@ export function pillOf(app: AppInfo): {
   tone: "ready" | "wait" | "run" | "fail";
 } {
   const u = app.update;
-  const name = app.kind === "git" ? "Nouvelle version" : `Mise à jour ${u.version ?? ""}`.trim();
-  if (u.phase) return { text: `Installation de ${u.version ?? "la mise à jour"}…`, tone: "run" };
+  const name =
+    app.kind === "git" ? updatesText("newVersion") : updatesText("update", u.version ?? "").trim();
+  if (u.phase)
+    return { text: updatesText("installing", u.version ?? updatesText("update2")), tone: "run" };
   if (u.install) {
     const n = u.working ?? 0;
     const when = u.install?.notBefore
@@ -45,32 +49,39 @@ export function pillOf(app: AppInfo): {
       : undefined;
     return {
       text: name,
-      tail: when ?? (n ? `Attend ${n} fil${n > 1 ? "s" : ""}` : "Va s'installer"),
+      tail: when ?? (n ? updatesCount("waitingThreads", n, n) : updatesText("aboutInstall")),
       tone: "wait",
     };
   }
   if (u.state === "downloading") {
-    return { text: name, tail: `${Math.round((u.progress ?? 0) * 100)} %`, tone: "run" };
+    return { text: name, tail: tr("percent", Math.round((u.progress ?? 0) * 100)), tone: "run" };
   }
-  if (u.state === "failed") return { text: name, tail: "Échec", tone: "fail" };
+  if (u.state === "failed") return { text: name, tail: tr("failure"), tone: "fail" };
   if (app.kind === "git")
     return {
       text: name,
-      tail: `${u.behind ?? 0} commit${(u.behind ?? 0) > 1 ? "s" : ""}`,
+      tail: count("commits", u.behind ?? 0, u.behind ?? 0),
       tone: "ready",
     };
-  return { text: name, tail: app.kind === "mac" ? "Sortie" : "Prête", tone: "ready" };
+  return {
+    text: name,
+    tail: app.kind === "mac" ? updatesText("released") : updatesText("ready"),
+    tone: "ready",
+  };
 }
 
 /** A size in the units the user reads: « 84 Mo ». */
 export function formatSize(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1).replace(".", ",")} Go`;
-  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} Mo`;
-  return `${Math.max(1, Math.round(bytes / 1024))} Ko`;
+  if (bytes >= 1024 ** 3) {
+    const digits = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+    return tr("gigabytes", number(bytes / 1024 ** 3, digits));
+  }
+  if (bytes >= 1024 ** 2) return tr("megabytes", Math.round(bytes / 1024 ** 2));
+  return tr("kibibytes", Math.max(1, Math.round(bytes / 1024)));
 }
 
 /** « 2 fils au travail », never naming one: a locked project's stays unsaid. */
-export const workingLine = (n: number) => `${n} fil${n > 1 ? "s" : ""} au travail`;
+export const workingLine = (n: number) => updatesCount("threadsWorking", n, n);
 
 export type StepState = "done" | "now" | "next";
 
@@ -89,10 +100,10 @@ export function installSteps(
       key: "threads",
       label:
         waiting && u.install?.notBefore && u.install.notBefore > Date.now()
-          ? "En attente du créneau"
+          ? updatesText("waitingTimeSlot")
           : waiting && (u.working ?? 0) > 0
             ? workingLine(u.working!)
-            : "Fils au travail terminés",
+            : updatesText("threadsFinishedTheirWork"),
       state: waiting
         ? (u.working ?? 0) > 0 || (u.install?.notBefore ?? 0) > Date.now()
           ? "now"
@@ -101,17 +112,17 @@ export function installSteps(
     },
     {
       key: "backup",
-      label: "Base sauvegardée",
+      label: updatesText("databaseBackedUp"),
       state: u.phase === "backup" ? "now" : replacing ? "done" : "next",
     },
     {
       key: "install",
-      label: "Installation",
+      label: updatesText("installing2"),
       state: replacing ? (connected ? "now" : "done") : "next",
     },
     {
       key: "restart",
-      label: "Redémarrage et reconnexion",
+      label: updatesText("restartReconnection"),
       state: replacing && !connected ? "now" : "next",
     },
   ];
@@ -134,13 +145,13 @@ export function updateNotice(
     tag: "app-update",
     threadId: "",
     kind: "update",
-    title: app.kind === "git" ? "Nouvelle version sur main" : `Mise à jour ${version} prête`,
+    title: app.kind === "git" ? updatesText("newVersionMain") : updatesText("updateReady", version),
     body:
       app.kind === "windows"
-        ? "Choisis quand l'installer."
+        ? updatesText("chooseWhenInstall")
         : app.kind === "mac"
-          ? "Télécharge-la pour remplacer l'app."
-          : "À récupérer avec git pull.",
+          ? updatesText("downloadReplaceApp")
+          : updatesText("getGitPull"),
   };
 }
 
@@ -185,7 +196,13 @@ export function cardState(app: AppInfo): CardState {
 
 /** How this MoonAgentic runs, in a word. */
 export const kindName = (kind: AppInfo["kind"]): string =>
-  kind === "windows" ? "Windows" : kind === "mac" ? "Mac" : kind === "git" ? "Clone git" : "";
+  kind === "windows"
+    ? "Windows"
+    : kind === "mac"
+      ? "Mac"
+      : kind === "git"
+        ? updatesText("gitClone")
+        : "";
 
 /**
  * The newer version cut around the first number that changes, so that number alone rolls from
@@ -292,8 +309,8 @@ export function capsuleOf(app: AppInfo): {
   const state = cardState(app);
   if (state === "downloading")
     return {
-      title: "Téléchargement",
-      sub: `${Math.round((u.progress ?? 0) * 100)} %`,
+      title: updatesText("downloading"),
+      sub: tr("percent", Math.round((u.progress ?? 0) * 100)),
       tone: "run",
     };
   if (state === "waiting") {
@@ -305,19 +322,23 @@ export function capsuleOf(app: AppInfo): {
         })
       : undefined;
     return {
-      title: `${u.version ?? "Mise à jour"} en attente`,
-      sub: when ?? (n ? workingLine(n) : "Va s'installer"),
+      title: tr("waitingCount", u.version ?? tr("update")),
+      sub: when ?? (n ? workingLine(n) : updatesText("aboutInstall")),
       tone: "wait",
     };
   }
-  if (state === "failed") return { title: "Mise à jour", sub: "Échec", tone: "fail" };
+  if (state === "failed") return { title: tr("update"), sub: tr("failure"), tone: "fail" };
   if (state === "git") {
     const n = u.behind ?? 0;
-    return { title: "Nouvelle version", sub: `${n} commit${n > 1 ? "s" : ""}`, tone: "ready" };
+    return {
+      title: updatesText("newVersion"),
+      sub: count("commits", n, n),
+      tone: "ready",
+    };
   }
   return {
     title: `Version ${u.version ?? ""}`.trim(),
-    sub: state === "mac" ? "Sortie" : "Prête",
+    sub: state === "mac" ? updatesText("released") : updatesText("ready"),
     tone: "ready",
   };
 }
@@ -418,17 +439,17 @@ export function recoveryText(app: AppInfo) {
   const r = app.recovery;
   if (!r) return;
   if (r.status === "resumed")
-    return `Version ${r.target} confirmée après ${r.from}. Base ouverte et serveur reconnecté. Vérifie les ${r.working} travaux qui étaient actifs avant la copie.`;
+    return updatesText("versionConfirmedAfterDatabaseOpen", r.target, r.from, r.working);
   if (r.status !== "failed") return;
   const issue = {
-    changed: "La version disponible a changé. Relis les nouveautés avant de confirmer.",
-    launch: "Le programme d’installation n’a pas confirmé le démarrage.",
-    backup: "La sauvegarde n’a pas abouti. Vérifie l’espace libre.",
-    interrupted: "La préparation a été interrompue. Aucun redémarrage automatique.",
-    busy: "Un travail a démarré entre-temps. Choisis un nouveau créneau.",
-    late: "Le créneau a expiré. Choisis une autre heure.",
-    cancelled: "Demande annulée.",
-    version: `La relance n’a pas confirmé la version attendue. Version active · ${app.version}.`,
+    changed: updatesText("availableVersionHasChangedRead"),
+    launch: updatesText("installerDidNotConfirmStarted"),
+    backup: updatesText("backupDidNotCompleteCheck"),
+    interrupted: updatesText("preparationInterruptedNoAutomaticRestart"),
+    busy: updatesText("someWorkStartedMeantimeChoose"),
+    late: updatesText("timeSlotHasExpiredChoose"),
+    cancelled: updatesText("requestCancelled"),
+    version: updatesText("restartDidNotConfirmExpected", app.version),
   };
-  return `Mise à jour ${r.target} · ${issue[r.failure ?? "interrupted"]}`;
+  return updatesText("update3", r.target, issue[r.failure ?? "interrupted"]);
 }

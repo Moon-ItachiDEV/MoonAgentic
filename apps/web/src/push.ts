@@ -1,6 +1,7 @@
 // Web Push on this device: the notifications that arrive while MoonAgentic is closed. The
 // browser subscribes with the server's public key; the server then sends each notice through
 // the browser's push service, encrypted for this browser alone.
+import { appText } from "./i18n/messages/app.ts";
 import { MAX_MUTED_PROJECTS } from "@moonagentic/protocol";
 import { tr } from "./i18n/text.ts";
 import { connection, newId } from "./connection.ts";
@@ -18,7 +19,7 @@ const sameKey = (a: ArrayBuffer | null | undefined, b: Uint8Array) =>
 
 async function pushManager(): Promise<PushManager> {
   const sw = await registration();
-  if (!sw) throw new Error("Ce navigateur n'a pas pu lancer son service worker.");
+  if (!sw) throw new Error(appText("browserCouldntStartServiceWorker"));
   return sw.pushManager;
 }
 
@@ -41,7 +42,7 @@ async function subscribe(): Promise<void> {
   const json = sub.toJSON();
   const p256dh = json.keys?.p256dh;
   const auth = json.keys?.auth;
-  if (!json.endpoint || !p256dh || !auth) throw new Error("Abonnement push incomplet.");
+  if (!json.endpoint || !p256dh || !auth) throw new Error(appText("incompletePushSubscription"));
   const muted = mutedProjects();
   if (!muted) throw new Error(tr("projectMuteStorage"));
   if (muted.length > MAX_MUTED_PROJECTS)
@@ -58,7 +59,7 @@ async function subscribe(): Promise<void> {
 
 /** Turns them on: asks the browser, then the server. Rejects with why it could not. */
 export async function enablePush(): Promise<void> {
-  if (pushSupport() !== "ok") throw new Error("Ce navigateur ne reçoit pas de notifications push.");
+  if (pushSupport() !== "ok") throw new Error(appText("browserDoesntReceivePushNotifications"));
   await subscribe();
   writePref("notifications.push", "true");
 }

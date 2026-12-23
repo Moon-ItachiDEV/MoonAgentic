@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { english, stamp, number as formatNumber } from "../i18n/locale.ts";
 import { tr } from "../i18n/text.ts";
 import { deliveryText } from "../i18n/messages/delivery.ts";
@@ -97,7 +98,7 @@ export function Branches({
         <details>
           <summary>{deliveryText("link")}</summary>
           {deliveryText("instructions")}{" "}
-          <code>{english() ? "Depends on #12, #18" : "Dépend de #12, #18"}</code>
+          <code>{english() ? "Depends on #12, #18" : appText("depends1218")}</code>
           {deliveryText("older")}
         </details>
       </div>

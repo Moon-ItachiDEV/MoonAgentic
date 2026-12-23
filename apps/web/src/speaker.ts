@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 import type { AgentInfo, Thread } from "@moonagentic/protocol";
 import { modelLabel } from "./model-label.ts";
 
@@ -18,10 +19,10 @@ export function speakerName(
 
 /** Historical answers use only their own model. Old items show the agent alone. */
 export function answerSpeaker(agent: Parameters<typeof speakerName>[0], model?: string): string {
-  if (!agent) return "Agent retiré";
+  if (!agent) return tr("agentRemoved");
   if (!model) return agent.name;
   const choice = agent.models?.find((m) => m.id === model);
   if (!choice) return model;
   const label = modelLabel(choice);
-  return label === "Par défaut" ? agent.name : label.replace(/\s*\(par défaut\)$/, "");
+  return label === tr("byDefault") ? agent.name : label.replace(tr("defaultModelName", ""), "");
 }

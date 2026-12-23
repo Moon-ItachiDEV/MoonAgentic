@@ -1,3 +1,4 @@
+import { settingsText } from "../i18n/messages/settings.ts";
 import { tr, count as plural } from "../i18n/text.ts";
 import { useFocusScope } from "../access/focus.ts";
 // Réglages › Mémoire: what the agents keep from one conversation to the next, grouped by
@@ -289,14 +290,14 @@ export function MemorySettings(props: { projects: Project[] }) {
             {!count && <p className="memnone">{tr("emptyMemory")}</p>}
             {count > 0 && !groups.length && <p className="memnone">{tr("noMatchNotes")}</p>}
             {groups.map((g) => (
-              <section key={g.id} className="memg" aria-label={g.title}>
+              <section key={g.id} className="memg" aria-label={groupTitle(g)}>
                 <button
                   className="memgh"
                   aria-expanded={!folded.has(g.id)}
                   onClick={() => fold(g.id)}
                 >
                   <GroupIcon group={g} project={g.projectId ? projectOf(g.projectId) : undefined} />
-                  <span className="memgt">{g.title}</span>
+                  <span className="memgt">{groupTitle(g)}</span>
                   <span className={`memgc${g.entries.some((e) => born.has(e.id)) ? " memup" : ""}`}>
                     {g.entries.length}
                   </span>
@@ -459,6 +460,12 @@ function GroupIcon(props: { group: MemoryGroup; project: Project | undefined }) 
 }
 
 /** Where a note applies, with its icon: everywhere, or a project. */
+/** Where a note applies: the server names the scope of every project in French. */
+const scopeName = (scope: string, label: string) =>
+  scope === MEMORY_GLOBAL ? tr("everywhere") : label;
+const groupTitle = (group: MemoryOverview["groups"][number]) =>
+  group.kind === "you" ? tr("aboutYou") : group.title;
+
 function ScopeLabel(props: { scope: string; label: string; projects: Project[] }) {
   const project = props.projects.find((p) => p.id === props.scope);
   return (
@@ -470,7 +477,7 @@ function ScopeLabel(props: { scope: string; label: string; projects: Project[] }
       ) : (
         <I n="moon" s={15} />
       )}
-      <span className="memv">{props.label}</span>
+      <span className="memv">{scopeName(props.scope, props.label)}</span>
     </>
   );
 }
@@ -634,7 +641,7 @@ function MemoryCard(props: {
               <span>
                 {entry.source === "moon"
                   ? tr("forgetConfirm")
-                  : tr("removeNote", entry.file?.name ?? "son fichier")}
+                  : tr("removeNote", entry.file?.name ?? settingsText("file"))}
               </span>
               <button className="memno press" disabled={busy} onClick={() => setSure(false)}>
                 {tr("cancel")}
@@ -672,7 +679,7 @@ function MemoryCard(props: {
         value={entry.scope}
         items={props.scopes.map((s) => ({
           value: s.id,
-          label: s.label,
+          label: scopeName(s.id, s.label),
           icon: s.id === MEMORY_GLOBAL ? "globe" : "folder",
         }))}
         onPick={(scope) => {
@@ -713,7 +720,7 @@ function ReviewList(props: { review: MemoryReview[] }) {
             <p>{r.text || tr("clearMemory")}</p>
             <small>
               {r.replace ? tr("replacesAll") : tr("for")}
-              {r.projectName} {tr("threadIn")} {r.threadTitle} » · {longWhen(r.at)}
+              {tr("threadIn", r.projectName, r.threadTitle, longWhen(r.at))}
             </small>
           </div>
           <div className="memrva">
@@ -816,7 +823,7 @@ function RememberPop(props: {
         value={validScope}
         items={props.scopes.map((s) => ({
           value: s.id,
-          label: s.label,
+          label: scopeName(s.id, s.label),
           icon: s.id === MEMORY_GLOBAL ? "globe" : "folder",
         }))}
         onPick={setScope}

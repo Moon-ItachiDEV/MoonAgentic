@@ -1,3 +1,5 @@
+import { reviewText } from "../i18n/messages/review.ts";
+import { tr } from "../i18n/text.ts";
 import {
   reviewBlocks,
   reviewDisputed,
@@ -11,7 +13,7 @@ import { connection, newId } from "../connection.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 
 const describe = (choice: AgentChoice) =>
-  [choice.agentId, choice.model || "modèle inconnu"].join(" · ");
+  [choice.agentId, choice.model || reviewText("unknownModel")].join(" · ");
 type Decision = Extract<ClientMessage, { type: "thread.reviewProof" }>["choice"];
 export function ReviewProof({
   threadId,
@@ -59,7 +61,7 @@ export function ReviewProof({
         select(new Set());
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Erreur de relecture.");
+      setError(e instanceof Error ? e.message : reviewText("reviewError"));
     } finally {
       setBusy(false);
     }
@@ -69,18 +71,18 @@ export function ReviewProof({
       open
       tall
       onClose={onClose}
-      title="Avis et preuves"
+      title={reviewText("opinionsEvidence")}
       sub={review.repo + " · #" + review.number}
     >
       <div className="detail-page">
-        <code>{review.head || "Révision en attente"}</code>
+        <code>{review.head || reviewText("revisionPending")}</code>
         {review.replay && (
           <p>
-            Relecture ciblée · {review.replay.points.length} points de {review.replay.head}
+            {reviewText("targetedReviewPoints", review.replay.points.length, review.replay.head)}
           </p>
         )}
         <article className="detail-card">
-          <h3>Rôles et modèles</h3>
+          <h3>{reviewText("rolesModels")}</h3>
           {roles.map((slot) => (
             <section key={slot.role}>
               <h4>
@@ -88,31 +90,26 @@ export function ReviewProof({
               </h4>
               {slot.served && (
                 <p>
-                  {slot.changed ? "Remplacement" : "Avis remis"} · {describe(slot.served)}
+                  {slot.changed ? reviewText("replacement") : reviewText("opinionsSubmitted")} ·{" "}
+                  {describe(slot.served)}
                 </p>
               )}
-              {slot.debated && <small>Débat · {describe(slot.debated)}</small>}
-              {slot.shared.length > 0 && <p>Modèle commun avec {slot.shared.join(", ")}</p>}
+              {slot.debated && <small>{reviewText("debate", describe(slot.debated))}</small>}
+              {slot.shared.length > 0 && <p>{reviewText("sameModel", slot.shared.join(", "))}</p>}
               <small>
                 {slot.revision && slot.revision === review.head
-                  ? "Révision contrôlée à la remise"
-                  : "Révision non attestée"}
+                  ? reviewText("revisionCheckedSubmission")
+                  : reviewText("revisionNotAttested")}
               </small>
             </section>
           ))}
-          <small>
-            Des modèles distincts peuvent partager les mêmes biais. Les réponses se comparent après
-            la remise des avis.
-          </small>
+          <small>{reviewText("differentModelsCanShareSame")}</small>
         </article>
         {review.phase !== "done" ? (
-          <p>Les preuves seront disponibles à la fin de la revue.</p>
+          <p>{reviewText("evidenceWillAvailableEndReview")}</p>
         ) : (
           <>
-            <p>
-              Un point critique devient bloquant sur GitHub après justification humaine et
-              publication de la revue. Les motifs et les journaux restent dans MoonAgentic.
-            </p>
+            <p>{reviewText("criticalPointBecomesBlockingGithub")}</p>
             {points.map((p, i) => {
               const evidence = p.evidence?.head === review.head ? p.evidence : undefined;
               const disputed = reviewDisputed(p);
@@ -130,7 +127,7 @@ export function ReviewProof({
                     {i + 1} · {p.title}
                   </h4>
                   <code>
-                    {p.file ?? "Emplacement inconnu"}
+                    {p.file ?? reviewText("unknownLocation")}
                     {p.line ? " · " + p.line : ""}
                   </code>
                   {disputed && (
@@ -147,7 +144,7 @@ export function ReviewProof({
                           setStarted(version);
                         }}
                       />
-                      Désaccord à rejouer
+                      {reviewText("disagreementReplay")}
                     </label>
                   )}
                   {p.notes.map((n, k) => (
@@ -159,30 +156,33 @@ export function ReviewProof({
                     <p key={k}>
                       {roles[v.by]?.role} ·{" "}
                       {v.verdict === "agree"
-                        ? "accord"
+                        ? reviewText("agrees")
                         : v.verdict === "disagree"
-                          ? "désaccord"
-                          : "retrait"}{" "}
-                      · {v.reason || "sans motif"}
+                          ? reviewText("disagreement")
+                          : reviewText("withdraws")}{" "}
+                      · {v.reason || reviewText("noReasonGiven")}
                     </p>
                   ))}
                   {p.ruling && (
                     <p>
-                      Arbitre · {p.ruling.real ? "retenu" : "écarté"} ·{" "}
-                      {p.ruling.reason || "sans motif"}
+                      {reviewText(
+                        "judge2",
+                        p.ruling.real ? reviewText("kept") : reviewText("ruledOut"),
+                        p.ruling.reason || reviewText("noReasonGiven"),
+                      )}
                     </p>
                   )}
                   {evidence ? (
                     <>
                       <b>
                         {reviewBlocks(review, p)
-                          ? "Critique justifiée · bloquant"
+                          ? reviewText("justifiedCriticismBlocking")
                           : evidence.decision === "keep"
-                            ? "Retenu après examen"
-                            : "Écarté après examen"}
+                            ? reviewText("keptAfterExamination")
+                            : reviewText("ruledOutAfterExamination")}
                       </b>
                       <p>{evidence.reason}</p>
-                      {evidence.test && <p>Test déclaré · {evidence.test}</p>}
+                      {evidence.test && <p>{reviewText("declaredTest", evidence.test)}</p>}
                       {evidence.log && (
                         <a
                           href={evidence.log}
@@ -190,30 +190,27 @@ export function ReviewProof({
                           target="_blank"
                           rel="noopener noreferrer"
                         >
-                          Journal fourni
+                          {reviewText("logProvided")}
                         </a>
                       )}
                     </>
                   ) : (
-                    <small>Preuve manquante · avis consultatif</small>
+                    <small>{reviewText("missingEvidenceAdvisoryOpinion")}</small>
                   )}
-                  {saved === i && <p role="status">Décision enregistrée</p>}
+                  {saved === i && <p role="status">{reviewText("decisionSaved")}</p>}
                   {editing === i ? (
                     <>
                       <label>
-                        Justification humaine
+                        {reviewText("humanJustification")}
                         <textarea
                           maxLength={2000}
                           value={reason}
                           onChange={(e) => setReason(e.target.value)}
                         />
                       </label>
-                      <small>
-                        Au moins 12 caractères. Décris le résultat observé sur ce commit ou la
-                        raison du rejet.
-                      </small>
+                      <small>{reviewText("least12CharactersDescribeResult")}</small>
                       <label>
-                        Test reproduit, si disponible
+                        {reviewText("reproducedTestIfAvailable")}
                         <input
                           value={test}
                           maxLength={512}
@@ -221,7 +218,7 @@ export function ReviewProof({
                         />
                       </label>
                       <label>
-                        Journal HTTPS du test
+                        {reviewText("httpsLogTest")}
                         <input
                           type="url"
                           maxLength={2048}
@@ -229,7 +226,9 @@ export function ReviewProof({
                           onChange={(e) => setLog(e.target.value)}
                         />
                       </label>
-                      {stale && <p role="alert">La revue a changé. Rouvre la justification.</p>}
+                      {stale && (
+                        <p role="alert">{reviewText("reviewHasChangedOpenJustification")}</p>
+                      )}
                       <div className="detail-actions">
                         {(["keep", "dismiss"] as const).map((value) => (
                           <button
@@ -242,9 +241,9 @@ export function ReviewProof({
                           >
                             {value === "keep"
                               ? p.severity === "critical"
-                                ? "Retenir comme bloquant"
-                                : "Retenir ce point"
-                              : "Écarter ce point"}
+                                ? reviewText("keepBlocking")
+                                : reviewText("keepPoint")
+                              : reviewText("ruleOutPoint")}
                           </button>
                         ))}
                         <button
@@ -252,7 +251,7 @@ export function ReviewProof({
                           disabled={busy}
                           onClick={() => setEditing(undefined)}
                         >
-                          Annuler
+                          {tr("cancel")}
                         </button>
                       </div>
                     </>
@@ -270,7 +269,7 @@ export function ReviewProof({
                         setLog(evidence?.log ?? "");
                       }}
                     >
-                      Justifier le point {i + 1}
+                      {reviewText("justifyPoint", i + 1)}
                     </button>
                   )}
                 </article>
@@ -278,16 +277,13 @@ export function ReviewProof({
             })}
             {points.some(reviewDisputed) && (
               <>
-                <p>
-                  Une nouvelle revue supervisée portera sur les seuls désaccords cochés, si le
-                  commit de la PR a changé. Aucune publication automatique.
-                </p>
+                <p>{reviewText("newSupervisedReviewWillCover")}</p>
                 <button
                   className="b2 ink press"
                   disabled={!selected.size || busy || stale || editing !== undefined}
                   onClick={() => act({ kind: "replay", points: [...selected] })}
                 >
-                  Rejouer les désaccords ({selected.size})
+                  {reviewText("replayDisagreements", selected.size)}
                 </button>
               </>
             )}

@@ -1,7 +1,7 @@
 // Long threads in the built app, against a real server: what is heavy comes when asked for.
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { composerOf, type E2eEnv, startE2e, writeFiles } from "./harness.ts";
@@ -96,6 +96,22 @@ afterAll(() => env?.stop());
 
 const question = (page: Page, n: number) => page.getByText(`Question ${n} ?`, { exact: true });
 const messages = (page: Page) => () => page.locator(".feed > .item").count();
+/**
+ * After a jump, the messages around are first laid out at an estimated height
+ * (`content-visibility`), then drawn over several frames: waits until nothing moves any more.
+ */
+const settled = (item: Locator) =>
+  item.evaluate(async (el) => {
+    const view = el.closest("#view")!;
+    await document.fonts.ready;
+    let was = "";
+    for (let still = 0; still < 5;) {
+      await new Promise(requestAnimationFrame);
+      const now = `${view.scrollTop} ${el.getBoundingClientRect().top}`;
+      still = now === was ? still + 1 : 0;
+      was = now;
+    }
+  });
 const openLong = async (page: Page) => {
   await page.goto(env.url);
   await page.getByText("Long fil").first().click();
@@ -227,8 +243,19 @@ describe("longs fils", () => {
         if (save) await loading.waitFor();
         else await poll(decoded).toBe(true);
         expect(await messages(page)()).toBe(save ? 156 : 240);
-        const position = () => hit.evaluate((el) => el.getBoundingClientRect().top);
-        const from = await position();
+        // Measured before that, on a slow runner, the place read was off by 139 px.
+        await settled(hit);
+        const from = await hit.evaluate((el) => el.getBoundingClientRect().top);
+        // Followed at each frame, from before the message comes until it is drawn.
+        const furthest = hit.evaluate(async (el, start) => {
+          let most = 0;
+          for (let after = 0; after < 5;) {
+            await new Promise(requestAnimationFrame);
+            most = Math.max(most, Math.abs(el.getBoundingClientRect().top - start));
+            if (document.querySelector('[data-item="live-extra"]')) after++;
+          }
+          return most;
+        }, from);
         emit({
           type: "item",
           threadId: "archive-fil",
@@ -236,8 +263,11 @@ describe("longs fils", () => {
           seq: 6001,
           rev: 6001,
         });
-        await page.getByText("Tout juste arrivé", { exact: true }).waitFor({ state: "attached" });
-        expect(Math.abs((await position()) - from)).toBeLessThan(3);
+        const [moved] = await Promise.all([
+          furthest,
+          page.getByText("Tout juste arrivé", { exact: true }).waitFor({ state: "attached" }),
+        ]);
+        expect(moved).toBeLessThan(3);
         await page.evaluate(() => {
           performance.mark("asked");
           const observer = new MutationObserver(() => {

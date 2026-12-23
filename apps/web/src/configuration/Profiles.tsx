@@ -1,3 +1,5 @@
+import { said } from "../i18n/messages/shared.ts";
+import { profilesText } from "../i18n/messages/profiles.ts";
 import type { AgentInfo, ProjectSetup, RouteKind, ServerMessage } from "@moonagentic/protocol";
 import {
   available,
@@ -37,7 +39,7 @@ export function ProjectProfiles(props: Props) {
   return (
     <>
       <button type="button" className="b2 soft press" onClick={() => setOpen(true)}>
-        Profils de projet
+        {profilesText("projectProfiles")}
       </button>
       {open && <Profiles {...props} key={props.projectId} close={() => setOpen(false)} />}
     </>
@@ -105,16 +107,13 @@ function Profiles(props: Props & { close: () => void }) {
   const changed =
     preview && (preview.changes.routes.length > 0 || preview.changes.added.length > 0);
   return (
-    <Sheet open tall onClose={props.close} title="Profils de projet">
+    <Sheet open tall onClose={props.close} title={profilesText("projectProfiles")}>
       <div className="detail-page">
-        <p>
-          Les rôles par type de travail et les conventions choisies sont réutilisables. Les skills
-          et commandes sont des références à vérifier sur place. Aucune commande ne sera exécutée.
-        </p>
+        <p>{profilesText("rolesTypeWorkChosenConventions")}</p>
         <ExportProfile key={JSON.stringify(source)} source={source} />
-        <h3>Importer</h3>
+        <h3>{profilesText("import")}</h3>
         <label>
-          Ouvrir un profil
+          {profilesText("openProfile")}
           <input
             type="file"
             accept=".json,application/json"
@@ -128,13 +127,13 @@ function Profiles(props: Props & { close: () => void }) {
                 load(await file.text());
               } catch {
                 load("");
-                setError("Profil trop long ou illisible.");
+                setError(profilesText("profileTooLongUnreadable"));
               }
             }}
           />
         </label>
         <label>
-          Ou coller le JSON du profil
+          {profilesText("pasteProfilesJson")}
           <textarea
             rows={4}
             maxLength={32000}
@@ -148,21 +147,18 @@ function Profiles(props: Props & { close: () => void }) {
         {invalid && <p role="alert">{invalid}</p>}
         {profile && (
           <>
-            <p>
-              Dossier, accès, variables privées, connecteurs, mémoires et options locales restent à
-              configurer séparément.
-            </p>
+            <p>{profilesText("folderAccessPrivateVariablesConnectors")}</p>
             {profile.roles.map(({ role, agentId, model }) => (
               <label key={role} className="detail-card">
                 <strong>
-                  {role} · {agentId ?? "Agent local"} {model}
+                  {role} · {agentId ?? profilesText("localAgent")} {model}
                 </strong>
                 {!available(agentId, model, props.agents) && (
-                  <span>Indisponible ou inconnu · substitution possible</span>
+                  <span>{profilesText("unavailableUnknownCanSubstituted")}</span>
                 )}
                 <select
                   disabled={busy}
-                  aria-label={"Substitution " + role}
+                  aria-label={profilesText("substitutionOf", role)}
                   value={
                     !Object.hasOwn(choices, role)
                       ? ""
@@ -176,53 +172,60 @@ function Profiles(props: Props & { close: () => void }) {
                   }
                   onChange={(e) => choose(role, e.target.value)}
                 >
-                  <option value="">Selon le profil si disponible</option>
-                  <option value="-1">Conserver le réglage local</option>
+                  <option value="">{profilesText("profileIfAvailable")}</option>
+                  <option value="-1">{profilesText("keepLocalSetting")}</option>
                   {options.map((o, i) => (
                     <option value={i} key={i}>
-                      {routeLabel(o)}
+                      {said(routeLabel(o))}
                     </option>
                   ))}
                 </select>
               </label>
             ))}
             <button type="button" className="b2 soft press" disabled={busy} onClick={() => check()}>
-              Voir les différences
+              {profilesText("seeDifferences")}
             </button>
             {preview && (
               <section className="detail-card" aria-live="polite">
                 <h3>
                   {preview.applied
-                    ? "Profil appliqué"
+                    ? profilesText("profileApplied")
                     : changed
-                      ? "Modifications proposées"
-                      : "Aucune modification"}
+                      ? profilesText("proposedChanges")
+                      : profilesText("noChange")}
                 </h3>
                 {preview.changes.routes.map((r) => (
                   <p key={r.role}>
-                    {r.role} · {r.before} → {r.after}
-                    {r.resetsOptions ? " · réinitialise les options de ce rôle" : ""}
+                    {r.role} · {said(r.before)} → {said(r.after)}
+                    {r.resetsOptions ? profilesText("resetsRolesOptions") : ""}
                   </p>
                 ))}
                 {preview.changes.added.length > 0 && (
                   <>
-                    <h4>Ajout en fin de AGENTS.md</h4>
+                    <h4>{profilesText("addedEndAgentsMd")}</h4>
                     <pre>{preview.changes.added.map((text) => "+ - " + text).join("\n")}</pre>
                   </>
                 )}
                 {preview.changes.skipped.map((s) => (
-                  <p key={s}>Ignoré · {s}</p>
+                  <p key={s}>{profilesText("ignored", said(s))}</p>
                 ))}
                 {profile.skills.map((s) => (
                   <p key={"s" + s}>
                     Skill {s} ·{" "}
-                    {preview.missingSkills.includes(s) ? "absente du projet" : "déjà présente"}
+                    {preview.missingSkills.includes(s)
+                      ? profilesText("missingProject")
+                      : profilesText("alreadyThere")}
                   </p>
                 ))}
                 {profile.commands.map((s) => (
                   <p key={"c" + s}>
-                    Commande /{s} ·{" "}
-                    {preview.missingCommands.includes(s) ? "absente du projet" : "déjà présente"}
+                    {profilesText(
+                      "command",
+                      s,
+                      preview.missingCommands.includes(s)
+                        ? profilesText("missingProject")
+                        : profilesText("alreadyThere"),
+                    )}
                   </p>
                 ))}
                 {!preview.applied && changed && (
@@ -232,7 +235,7 @@ function Profiles(props: Props & { close: () => void }) {
                     disabled={busy}
                     onClick={() => check(preview.fingerprint)}
                   >
-                    Appliquer ces changements
+                    {profilesText("applyTheseChanges")}
                   </button>
                 )}
               </section>
@@ -241,7 +244,7 @@ function Profiles(props: Props & { close: () => void }) {
         )}
         {error && <p role="alert">{error}</p>}
         <button type="button" className="b2 soft press" onClick={props.close}>
-          Retour au projet
+          {profilesText("backProject")}
         </button>
       </div>
     </Sheet>
@@ -257,11 +260,8 @@ function ExportProfile({ source }: { source: ProjectProfile }) {
   const json = JSON.stringify(out, null, 2);
   return (
     <details className="detail-card">
-      <summary>Composer un profil à exporter</summary>
-      <p>
-        Seuls les noms publics sélectionnés et les conventions du catalogue sont partagés. Une
-        valeur nulle désigne un réglage à choisir sur la machine cible.
-      </p>
+      <summary>{profilesText("buildProfileExport")}</summary>
+      <p>{profilesText("onlySelectedPublicNamesCatalogs")}</p>
       {(Object.entries(CONVENTIONS) as [Convention, string][]).map(([key, text]) => (
         <label key={key} className="check-line">
           <input
@@ -297,14 +297,14 @@ function ExportProfile({ source }: { source: ProjectProfile }) {
                 })
               }
             />
-            {field === "skills" ? "Skill" : "Commande"} · {name}
+            {field === "skills" ? "Skill" : profilesText("command2")} · {name}
           </label>
         )),
       )}
-      <h4>Fichier intégral à partager</h4>
+      <h4>{profilesText("completeFileShare")}</h4>
       <pre>{json}</pre>
       <button type="button" className="b2 soft press" onClick={() => save(json)}>
-        Télécharger le profil JSON
+        {profilesText("downloadJsonProfile")}
       </button>
     </details>
   );

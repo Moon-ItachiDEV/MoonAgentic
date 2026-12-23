@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { missionsText } from "../i18n/messages/missions.ts";
 import { count } from "../i18n/text.ts";
 import { region, stamp } from "../i18n/locale.ts";
@@ -116,7 +117,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
             {data.crossed.length > 0 && (
               <p role="status">
                 {missionsText("thresholds")}{" "}
-                {data.crossed.map((n) => n + " %").join(missionsText("and"))}
+                {data.crossed.map((n) => tr("percent", n)).join(missionsText("and"))}
               </p>
             )}
             <details>

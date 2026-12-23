@@ -171,7 +171,7 @@ function permissionNote(item: Extract<Item, { kind: "permission" }>): string | u
   if (item.outcome === "cancelled") return tr("requestCancelled", item.title);
   const option = item.options.find((o) => o.optionId === item.outcome);
   const allowed = !option || option.kind.startsWith("allow");
-  return `${allowed ? tr("allowed") : tr("denied")} : ${item.title}`;
+  return tr("labelled", allowed ? tr("allowed") : tr("denied"), item.title);
 }
 
 /**

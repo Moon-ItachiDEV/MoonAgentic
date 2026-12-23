@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { tr } from "../i18n/text.ts";
 import { lazy, Suspense, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
 import type { FrostMoonColor, FrostMoonPhase, FrostMoonState } from "../components/FrostMoon.tsx";
@@ -30,11 +32,21 @@ export const MASC_LOOK: Record<MascJob, { phase: FrostMoonPhase; color: FrostMoo
 };
 
 const SAYS: Partial<Record<FrostMoonState, string>> = {
-  repos: "Au repos",
-  termine: "Terminé",
-  erreur: "À corriger",
-  file: "En attente",
-  attend: "T'attend",
+  get repos() {
+    return appText("idle");
+  },
+  get termine() {
+    return appText("done2");
+  },
+  get erreur() {
+    return appText("fix");
+  },
+  get file() {
+    return tr("pending");
+  },
+  get attend() {
+    return tr("needsYou");
+  },
 };
 
 /**
@@ -65,7 +77,7 @@ export function Masc({
           state={state}
           size="100%"
           followPointer={false}
-          label={SAYS[state] ?? "Au travail"}
+          label={SAYS[state] ?? tr("atWork")}
         />
       </Suspense>
     </span>

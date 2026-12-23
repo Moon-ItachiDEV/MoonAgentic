@@ -6,6 +6,14 @@
   var KEY = "moonagentic.boot.reloaded";
   var failures = [];
 
+  // The app's own messages are not there yet, so these few say both languages here.
+  var english = false;
+  try {
+    english = localStorage.getItem("moonagentic.language") === "en";
+  } catch {
+    // no storage: the page keeps the French of index.html
+  }
+
   function show(message) {
     var box = document.getElementById("boot");
     if (!box) return; // the app is already shown: it reports its own errors
@@ -43,10 +51,18 @@
       ) {
         var file = target.src || target.href || "";
         failures.push(file);
-        if (!reloadOnce()) show("Fichier non chargé : " + file.replace(location.origin, ""));
+        if (!reloadOnce())
+          show(
+            (english ? "File not loaded: " : "Fichier non chargé : ") +
+              file.replace(location.origin, ""),
+          );
         return;
       }
-      show(event.message || (event.error && event.error.message) || "Erreur inconnue");
+      show(
+        event.message ||
+          (event.error && event.error.message) ||
+          (english ? "Unknown error" : "Erreur inconnue"),
+      );
     },
     true,
   );
@@ -64,6 +80,16 @@
     if (!link) return;
     event.preventDefault();
     location.reload();
+  });
+
+  // The words of index.html, said after a while even when no failure was seen.
+  document.addEventListener("DOMContentLoaded", function () {
+    if (!english) return;
+    document.documentElement.lang = "en";
+    var said = document.querySelector("#boot p");
+    var link = document.getElementById("boot-reload");
+    if (said) said.textContent = "MoonAgentic didn’t load.";
+    if (link) link.textContent = "Reload";
   });
 
   window.__moonagenticBoot = { failures: failures };

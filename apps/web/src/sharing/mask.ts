@@ -1,3 +1,4 @@
+import { sharingText } from "../i18n/messages/sharing.ts";
 /** Suggestions only. Never persist matches or ask an external classifier about this copy. */
 export interface Finding {
   from: number;
@@ -5,21 +6,30 @@ export interface Finding {
   label: string;
 }
 
-const rules: [string, RegExp][] = [
+const rules: [() => string, RegExp][] = [
   [
-    "Clé privée",
+    () => sharingText("privateKey"),
     /-----BEGIN [\w ]{0,32}PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]{0,32}PRIVATE KEY-----|$)/g,
   ],
-  ["Autorisation", /\b(?:bearer|basic)[ \t]+[^\s"',;]{4,}/gi],
+  [() => sharingText("authorization"), /\b(?:bearer|basic)[ \t]+[^\s"',;]{4,}/gi],
   [
-    "Secret probable",
+    () => sharingText("likelySecret"),
     /\b(?:[\w.-]{0,40}[_-])?(?:pass(?:word|wd)?|mot de passe|secret|token|api[_-]?key|authorization|cookie|accessToken)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi,
   ],
-  ["Jeton", /\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[a-zA-Z0-9._-]{8,}/g],
-  ["Lien avec identité", /https?:\/\/[^\s/@]{1,256}@[^\s/]+/gi],
-  ["Adresse électronique", /[\w.+-]{1,64}@[\w.-]{1,160}\.[a-zA-Z]{2,24}\b/g],
-  ["Dossier personnel", /(?:\/(?:home|Users)\/|[a-z]:\\Users\\)[^/\\\r\n"']{1,100}/gi],
-  ["Identifiant à vérifier", /\b[A-Z][A-Z0-9]{1,40}_[A-Z][A-Z0-9_]{1,64}_[A-Z0-9]{3,48}\b/g],
+  [
+    () => sharingText("token"),
+    /\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[a-zA-Z0-9._-]{8,}/g,
+  ],
+  [() => sharingText("linkWithIdentity"), /https?:\/\/[^\s/@]{1,256}@[^\s/]+/gi],
+  [() => sharingText("emailAddress"), /[\w.+-]{1,64}@[\w.-]{1,160}\.[a-zA-Z]{2,24}\b/g],
+  [
+    () => sharingText("personalFolder"),
+    /(?:\/(?:home|Users)\/|[a-z]:\\Users\\)[^/\\\r\n"']{1,100}/gi,
+  ],
+  [
+    () => sharingText("identifierToCheck"),
+    /\b[A-Z][A-Z0-9]{1,40}_[A-Z][A-Z0-9_]{1,64}_[A-Z0-9]{3,48}\b/g,
+  ],
 ];
 
 function byRules(source: string): Finding[] {
@@ -27,7 +37,7 @@ function byRules(source: string): Finding[] {
   for (const [label, pattern] of rules) {
     for (const hit of source.matchAll(pattern)) {
       if (hit[0].includes("[masqué]") && !hit[0].startsWith("-----")) continue;
-      matches.push({ from: hit.index, to: hit.index + hit[0].length, label });
+      matches.push({ from: hit.index, to: hit.index + hit[0].length, label: label() });
     }
   }
   return matches;
@@ -38,7 +48,7 @@ function withTerm(source: string, matches: readonly Finding[], literal: string):
   if (literal.trim() && literal !== "[masqué]") {
     let at = 0;
     while ((at = source.indexOf(literal, at)) !== -1) {
-      all.push({ from: at, to: at + literal.length, label: "Terme choisi" });
+      all.push({ from: at, to: at + literal.length, label: sharingText("chosenTerm") });
       at += literal.length;
     }
   }

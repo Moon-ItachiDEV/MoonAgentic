@@ -1,8 +1,10 @@
+import { appCount, appText } from "../i18n/messages/app.ts";
 import { Fragment, useState } from "react";
 import type { Verdict, VerdictPoint } from "../review-verdict.ts";
 import { I } from "../v2/I.tsx";
 
-const count = (n: number, one: string, many: string) => (n ? [`${n} ${n > 1 ? many : one}`] : []);
+const count = (what: "blockings" | "importants" | "comments", n: number) =>
+  n ? [appCount(what, n, n)] : [];
 
 function Point({ point, tone }: { point: VerdictPoint; tone: "err" | "warn" | "note" }) {
   return (
@@ -18,15 +20,15 @@ function Point({ point, tone }: { point: VerdictPoint; tone: "err" | "warn" | "n
 export function VerdictCard({ verdict }: { verdict: Verdict }) {
   const [more, setMore] = useState(false);
   const rest = [
-    ...count(verdict.important.length, "important", "importants"),
-    ...count(verdict.notes.length, "remarque", "remarques"),
+    ...count("importants", verdict.important.length),
+    ...count("comments", verdict.notes.length),
   ];
-  const counts = [...count(verdict.blocking.length, "bloquant", "bloquants"), ...rest];
+  const counts = [...count("blockings", verdict.blocking.length), ...rest];
   return (
     <div className="rv">
       <div className="rvh">
         <span className={`tg ${verdict.ready ? "ok" : "err"}`}>
-          {verdict.ready ? "Prête" : "À corriger"}
+          {verdict.ready ? appText("ready") : appText("fix")}
         </span>
         {counts.length > 0 && (
           <span className="rvc">

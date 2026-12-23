@@ -1,23 +1,47 @@
+import { appText } from "./i18n/messages/app.ts";
+import { tr } from "./i18n/text.ts";
 import type { AgentInfo, Bot, Item, Thread } from "@moonagentic/protocol";
 
 type Message = Extract<Item, { kind: "user" }>;
 
 const sources: Record<NonNullable<Message["from"]>, string> = {
-  coordinator: "Coordinateur",
-  goal: "Objectif (relance automatique)",
-  threads: "MoonAgentic (nouvelles des fils)",
-  planner: "Planner · tâche planifiée",
-  pr: "Pull request · correction automatique",
-  remarks: "Pull request · remarques de revue",
+  get coordinator() {
+    return tr("coordinator");
+  },
+  get goal() {
+    return appText("fromGoal");
+  },
+  get threads() {
+    return appText("fromThreads");
+  },
+  get planner() {
+    return tr("scheduledTask");
+  },
+  get pr() {
+    return tr("autoFix");
+  },
+  get remarks() {
+    return appText("fromRemarks");
+  },
   hermes: "Hermes",
-  bot: "Message d’un bot",
+  get bot() {
+    return appText("fromBot");
+  },
 };
 
 const toolMark = {
-  pending: "En attente ·",
-  in_progress: "En cours ·",
-  completed: "✓ Terminé ·",
-  failed: "✗ Échec ·",
+  get pending() {
+    return appText("waiting");
+  },
+  get in_progress() {
+    return appText("stepRunning");
+  },
+  get completed() {
+    return appText("stepDone");
+  },
+  get failed() {
+    return appText("stepFailed");
+  },
 } satisfies Record<Extract<Item, { kind: "tool" }>["status"], string>;
 
 /** The thread as a Markdown document: messages, plans and tool steps, in order. */
@@ -28,13 +52,13 @@ export function threadMarkdown(
   bots: readonly Pick<Bot, "id" | "name">[] = [],
 ): string {
   const origin = (item: Message) => {
-    if (!item.from) return item.byTeam ? "MoonAgentic · revue" : "Toi";
+    if (!item.from) return item.byTeam ? appText("fromReview") : tr("you");
     if (item.from === "bot" && item.fromBot) {
       const label = bots
         .find((b) => b.id === item.fromBot)
         ?.name.replace(/\s+/g, " ")
         .trim();
-      if (label) return `Message du bot ${label}`;
+      if (label) return appText("messageBot", label);
     }
     return sources[item.from];
   };
@@ -56,7 +80,11 @@ export function threadMarkdown(
         // The export is text alone: an image is named, not carried.
         for (const image of item.images ?? []) {
           lines.push(
-            `*${image.mime.startsWith("video/") ? "Vidéo" : "Image"} jointe : ${image.name}*`,
+            appText(
+              "attached",
+              image.mime.startsWith("video/") ? appText("video") : tr("image"),
+              image.name,
+            ),
             "",
           );
         }
@@ -81,25 +109,25 @@ export function threadMarkdown(
         lines.push(`> ${toolMark[item.status]} ${item.title}`, "");
         return;
       case "handoff":
-        lines.push(`*${name(item.from)} passe le relais à ${name(item.to)}.*`, "");
+        lines.push(appText("handsOver", name(item.from), name(item.to)), "");
         return;
       case "restarted":
-        lines.push("*Session perdue : l'agent repart de l'historique du fil.*", "");
+        lines.push(appText("sessionLostAgentStartsAgain"), "");
         return;
       case "cancelled":
-        lines.push("*Tour arrêté.*", "");
+        lines.push(appText("turnStopped"), "");
         return;
       case "moved":
-        lines.push(`*Déplacée dans ${item.name}.*`, "");
+        lines.push(appText("moved", item.name), "");
         return;
       case "artifact":
-        lines.push(`> Artefact : ${item.title} (v${item.version})`, "");
+        lines.push(appText("artifactV", item.title, item.version), "");
         return;
       case "opened":
-        lines.push(`> Fil ouvert : ${item.title}`, "");
+        lines.push(appText("threadOpened", item.title), "");
         return;
       case "result":
-        lines.push(`> Résultat de « ${item.title} » : ${item.summary}`, "");
+        lines.push(appText("result", item.title, item.summary), "");
         if (item.report) lines.push(item.report, "");
         return;
       case "thought":

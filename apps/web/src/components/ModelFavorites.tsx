@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { tr } from "../i18n/text.ts";
 import {
   type AgentInfo,
@@ -188,7 +189,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                 {name}
                 <small>
                   {agent?.name ?? ref.agentId}
-                  {agent && !agent.available ? " · indisponible" : ""}
+                  {agent && !agent.available ? appText("unavailable") : ""}
                 </small>
               </span>
               {shown.length > 1 && (
@@ -315,7 +316,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                           key={m.id}
                           className="it fva"
                           aria-pressed={on}
-                          aria-label={`${on ? tr("remove") : tr("add")} ${name} ${on ? "des" : "aux"} favoris`}
+                          aria-label={tr(on ? "removeFavorite" : "favoriteNamed", name)}
                           onClick={() => star(agent.id, m.id, !on)}
                         >
                           <span className="tx">{name}</span>

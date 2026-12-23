@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { useState } from "react";
 import { connection } from "../connection.ts";
 import { MoonMark } from "./MoonMark.tsx";
@@ -23,8 +24,8 @@ export function PairGate() {
   return (
     <div className="gate2">
       <MoonMark width={44} height={44} />
-      <h1>Appairer cet appareil</h1>
-      <span className="ppill">Réglages · Accès distant · Appairer un appareil</span>
+      <h1>{appText("pairDevice")}</h1>
+      <span className="ppill">{appText("settingsRemoteAccessPairDevice")}</span>
       <form
         className="gform"
         onSubmit={(e) => {
@@ -34,7 +35,7 @@ export function PairGate() {
       >
         <input
           className="rni mono"
-          aria-label="Code d'appairage"
+          aria-label={appText("pairingCode")}
           placeholder="ABCD-EFGH"
           autoComplete="one-time-code"
           autoCapitalize="characters"
@@ -45,7 +46,7 @@ export function PairGate() {
         />
         <button className="b2 ink press" disabled={busy || !code.trim()}>
           {busy && <span className="t2-spin" />}
-          Appairer
+          {appText("pair")}
         </button>
       </form>
       {error && (

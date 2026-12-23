@@ -1,0 +1,267 @@
+import { chooser, translator } from "../text.ts";
+
+export const messages = {
+  left: ["Gauche", "Left"],
+  top: ["Haut", "Top"],
+  width: ["Largeur", "Width"],
+  height: ["Hauteur", "Height"],
+  targetCapture: ["Capture cible", "Target capture"],
+  overlaidReference: ["Référence superposée", "Overlaid reference"],
+  pixelComparisonUnavailable: [
+    "Comparaison des pixels indisponible.",
+    "Pixel comparison unavailable.",
+  ],
+  comparing: ["Comparaison…", "Comparing…"],
+  annotateDifferencePixels: [
+    "Annoter la différence · {1} pixels",
+    "Annotate the difference · {1} pixels",
+  ],
+  identicalPixels: ["Pixels identiques.", "Identical pixels."],
+  couldntSave: ["Erreur de sauvegarde.", "Couldn’t save."],
+  reference: ["Référence", "Reference"],
+  referenceOpacity: ["Opacité de la référence · {1} %", "Reference opacity · {1}%"],
+  renderingDifference: ["Différence de rendu avec ", "Rendering difference with "],
+  differentStateThemeSizeEnvironment: [
+    "État, thème, dimensions ou environnement différents. Superposition désactivée.",
+    "Different state, theme, size or environment. Overlay turned off.",
+  ],
+  viewReferenceComments: [
+    "Voir la référence et ses remarques",
+    "View the reference and its comments",
+  ],
+  originalCapture: ["Capture d’origine", "Original capture"],
+  suggestAreaTarget: ["Proposer cette zone sur la cible", "Suggest this area on the target"],
+  textGeometryUnavailable: ["Géométrie de texte indisponible", "Text geometry unavailable"],
+  visibleTextLinesIntersectMore: [
+    "Intersection de lignes de texte visibles au-delà de 0,5 px. Un recouvrement volontaire reste possible.",
+    "Visible text lines that intersect by more than 0.5 px. The overlap may be intentional.",
+  ],
+  overlap: ["Chevauchement de « {1} » et « {2} »", "“{1}” and “{2}” overlap"],
+  annotate: ["Annoter · {1} / {2}", "Annotate · {1} / {2}"],
+  first80PairsShown: ["Premières 80 paires affichées.", "First 80 pairs shown."],
+  drawAreaTargetEnterCoordinates: [
+    "Trace la zone sur la cible ou précise les coordonnées en pixels.",
+    "Draw the area on the target or enter the coordinates in pixels.",
+  ],
+  comment: ["Remarque", "Comment"],
+  approximatePositionOriginalCommentStays: [
+    "Position approximative. La remarque d’origine reste sur sa version.",
+    "Approximate position. The original comment stays on its version.",
+  ],
+  iConfirmNewLocation: ["Je confirme le nouvel emplacement", "I confirm the new location"],
+  cancelMoving: ["Annuler le report", "Cancel moving it"],
+  pinTarget: ["Épingler sur la cible", "Pin on the target"],
+  commentsCapture: ["Remarques sur cette capture", "Comments on this capture"],
+  areaConfirmed: ["Zone confirmée", "Area confirmed"],
+  viewArea: ["Voir la zone", "View the area"],
+  reviewComments: ["Relire les remarques ({1})", "Review the comments ({1})"],
+  onlyTextWillSentAgent: [
+    "Seul ce texte sera envoyé à l’agent du fil d’origine.",
+    "Only this text will be sent to the agent of the original thread.",
+  ],
+  connectionUnavailable: ["Connexion indisponible.", "Connection unavailable."],
+  sendingRequestedCheckThreadAnswer: [
+    "Envoi demandé. Vérifie le fil pour la réponse.",
+    "Sending requested. Check the thread for the answer.",
+  ],
+  sendThread: ["Envoyer au fil", "Send to the thread"],
+  preparationError: ["Erreur de préparation.", "Preparation error."],
+  standaloneLocalFolderWithoutOriginal: [
+    "Un dossier local autonome, sans HTML d’origine, chemin du poste ni journal de vote. Les noms publics sont facultatifs. Vérifie les informations visibles dans les images.",
+    "A standalone local folder, without the original HTML, computer paths or voting log. Public names are optional. Check what can be seen in the images.",
+  ],
+  publicTitle: ["Titre public", "Public title"],
+  numberedView: ["Vue numérotée", "Numbered view"],
+  comment2: ["Remarque · {1}", "Comment · {1}"],
+  decision: ["Décision · {1}", "Decision · {1}"],
+  addLocalAttachmentImagePlain: [
+    "Ajouter une pièce locale (image ou texte simple)",
+    "Add a local attachment (image or plain text)",
+  ],
+  textFileCantRead: ["Fichier texte illisible.", "The text file can’t be read."],
+  removeAttachment: ["Retirer la pièce {1} · {2}", "Remove attachment {1} · {2}"],
+  text: ["texte", "text"],
+  attachmentsRenamedImagesReEncoded: [
+    "Les pièces sont renommées. Les images sont réencodées. Le masquage de chemins, liens ou secrets dans les textes est indicatif.",
+    "Attachments are renamed. Images are re-encoded. Hiding paths, links or secrets in texts is indicative.",
+  ],
+  previewFolder: ["Prévisualiser le dossier", "Preview the folder"],
+  offlineFolder: ["Dossier hors ligne", "Offline folder"],
+  exactContentsFiles: ["Contenu exact · {1} fichiers", "Exact contents · {1} files"],
+  bytes: ["{1} · {2} octets", "{1} · {2} bytes"],
+  downloadZipCheckedScreen: [
+    "Télécharger le ZIP vérifié à l’écran",
+    "Download the ZIP checked on screen",
+  ],
+  unzipFolderThenOpenIndex: [
+    "Décompresse le dossier puis ouvre index.html, même sans connexion.",
+    "Unzip the folder then open index.html, even without a connection.",
+  ],
+  annotateCompare: ["Annoter et comparer", "Annotate and compare"],
+  blindOpinions: ["Avis à l’aveugle", "Blind opinions"],
+  storageUnavailable: ["Stockage indisponible.", "Storage unavailable."],
+  copy: ["Copie du ", "Copy of "],
+  specifyStateEnvironmentRendering: [
+    "Précise l’état et l’environnement du rendu.",
+    "Specify the state and environment of the rendering.",
+  ],
+  importedCaptureDeclaredVersion: [
+    "Capture importée · version déclarée",
+    "Imported capture · declared version",
+  ],
+  unexpectedArtifactAddress: ["Adresse de l’artefact inattendue.", "Unexpected artifact address."],
+  openArtifactAgainRenewAccess: [
+    "Réouvre l’artefact pour renouveler son accès.",
+    "Open the artifact again to renew its access.",
+  ],
+  staticRenderingPartialGeometry: [
+    "Rendu statique · géométrie partielle",
+    "Static rendering · partial geometry",
+  ],
+  staticRenderingWithoutScriptsExternal: [
+    "Rendu statique sans scripts ni ressources externes",
+    "Static rendering without scripts or external resources",
+  ],
+  frozenImage: ["Image figée", "Frozen image"],
+  localBoardProjectCapturesKept: [
+    "Planche locale du projet · {1} captures conservées sur cet appareil jusqu’à leur suppression.",
+    "Local board of the project · {1} captures kept on this device until they are deleted.",
+  ],
+  stateCompare: ["État à comparer", "State to compare"],
+  light: ["clair", "light"],
+  dark: ["sombre", "dark"],
+  environment: ["Environnement", "Environment"],
+  staticRenderingUsesBuiltText: [
+    "Le rendu statique reprend les textes et styles intégrés. Les scripts, médias, polices distantes et styles externes sont écartés. Pour un état interactif précis, importe sa capture.",
+    "Static rendering uses the built-in text and styles. Scripts, media, remote fonts and external styles are left out. For a precise interactive state, import its capture.",
+  ],
+  freezeRendering: ["Figer ce rendu", "Freeze this rendering"],
+  importCaptureVersion: [
+    "Importer une capture de cette version",
+    "Import a capture of this version",
+  ],
+  importingKeepsImagesSizePlain: [
+    "L’import conserve les dimensions de l’image. Une simple image ne permet pas de mesurer les rectangles de texte.",
+    "Importing keeps the image’s size. A plain image can’t be used to measure text rectangles.",
+  ],
+  projectsCapturesAnnotationsOpinionsWill: [
+    "Les captures, annotations et avis de ce projet seront effacés sur cet appareil.",
+    "This project’s captures, annotations and opinions will be erased from this device.",
+  ],
+  confirmLocalErasure: ["Confirmer l’effacement local", "Confirm local erasure"],
+  eraseLocalBoard: ["Effacer la planche locale", "Erase the local board"],
+  variant: ["Variante ", "Variant "],
+  blindComparison: ["Comparaison à l’aveugle", "Blind comparison"],
+  pseudonym: ["Pseudonyme", "Pseudonym"],
+  overallPreference: ["Préférence générale", "Overall preference"],
+  choose: ["Choisir", "Choose"],
+  couldntSave2: ["Enregistrement impossible.", "Couldn’t save."],
+  saveMyOpinion: ["Enregistrer mon avis", "Save my opinion"],
+  twoFourCapturesShownRandom: [
+    "Deux à quatre captures, présentées dans un ordre aléatoire sur cet appareil. Vérifie que le contenu visible ne révèle pas l’auteur.",
+    "Two to four captures, shown in a random order on this device. Check that the visible content does not reveal the author.",
+  ],
+  newComparison: ["Nouvelle comparaison", "New comparison"],
+  sessionOpinions: ["Session {1} · {2} avis", "Session {1} · {2} opinions"],
+  tasksCriteriaOnePerLine: ["Tâches et critères, un par ligne", "Tasks and criteria, one per line"],
+  couldntCreate: ["Création impossible.", "Couldn’t create it."],
+  setCriteria: ["Fixer les critères", "Set the criteria"],
+  startOpinion: ["Commencer un avis", "Start an opinion"],
+  opinions: ["{1} · {2} avis", "{1} · {2} opinions"],
+  hideResults: ["Masquer les résultats", "Hide the results"],
+  revealSummary: ["Révéler la synthèse", "Reveal the summary"],
+  panelGuidesIterationNotMarket: [
+    "Ce panel guide une itération. Il ne représente pas une étude de marché.",
+    "This panel guides an iteration. It is not a market study.",
+  ],
+  disagreement: [" · désaccord", " · disagreement"],
+  preference: ["Préférence · {1}", "Preference · {1}"],
+  versionKept: ["Version retenue", "Version kept"],
+  decisionNote: ["Note de décision", "Decision note"],
+  saveDecisionFinish: ["Enregistrer la décision et terminer", "Save the decision and finish"],
+  checkAreaComment: ["Vérifie la zone et le commentaire.", "Check the area and the comment."],
+  confirmNewPositionTargetCapture: [
+    "Confirme la nouvelle position sur la capture cible.",
+    "Confirm the new position on the target capture.",
+  ],
+  select24VariantsSame: [
+    "Sélectionne 2 à 4 variantes au même format, état, thème et environnement.",
+    "Select 2 to 4 variants with the same format, state, theme and environment.",
+  ],
+  enter112DifferentTasks: ["Indique 1 à 12 tâches distinctes.", "Enter 1 to 12 different tasks."],
+  checkPseudonymEachAnswerOne: [
+    "Vérifie le pseudonyme et chaque réponse. Une voix par personne.",
+    "Check the pseudonym and each answer. One vote per person.",
+  ],
+  chooseLeastOneCapture: ["Choisis au moins une capture.", "Choose at least one capture."],
+  archiveTooLargeReduceSelection: [
+    "Archive trop volumineuse. Réduis la sélection.",
+    "Archive too large. Reduce the selection.",
+  ],
+  damagedImageCreateCaptureAgain: [
+    "Image altérée. Recrée la capture.",
+    "Damaged image. Create the capture again.",
+  ],
+  view: ["Vue ", "View "],
+  expectedSize644096Px: [
+    "Dimensions attendues de 64 à 4096 px, jusqu’à 5 millions de pixels.",
+    "Expected size from 64 to 4096 px, up to 5 million pixels.",
+  ],
+  htmlTooLargeImportPng: [
+    "HTML trop volumineux. Importe une capture PNG.",
+    "HTML too large. Import a PNG capture.",
+  ],
+  complexPageImportPngCapture: [
+    "Page complexe. Importe sa capture PNG.",
+    "Complex page. Import a PNG capture of it.",
+  ],
+  measurementUnavailable: ["Mesure indisponible.", "Measurement unavailable."],
+  drawingUnavailable: ["Dessin indisponible.", "Drawing unavailable."],
+  renderingCouldntFrozen: ["Impossible de figer le rendu.", "This rendering couldn’t be frozen."],
+  browserCantFreezePageImport: [
+    "Le navigateur ne permet pas de figer cette page. Importe une capture PNG.",
+    "The browser can’t freeze this page. Import a PNG capture.",
+  ],
+  usePngJpegGifAvif: [
+    "Utilise une image PNG, JPEG, GIF, AVIF ou WebP de moins de 20 Mio.",
+    "Use a PNG, JPEG, GIF, AVIF or WebP image under 20 MiB.",
+  ],
+  differentFormats: ["Formats différents.", "Different formats."],
+  localStorageUse: ["Stockage local occupé.", "Local storage in use."],
+  localStorageUnavailableFull: [
+    "Stockage local indisponible ou plein.",
+    "Local storage unavailable or full.",
+  ],
+  projectLockedDeviceOffline: [
+    "Projet verrouillé ou appareil déconnecté.",
+    "Project locked or device offline.",
+  ],
+  anotherWindowChangedBoardOpen: [
+    "Une autre fenêtre a modifié la planche. Rouvre l’atelier.",
+    "Another window changed the board. Open the studio again.",
+  ],
+  boardFull64Mib60: [
+    "Planche pleine (64 Mio ou 60 captures).",
+    "Board full (64 MiB or 60 captures).",
+  ],
+  viewN: ["Vue {1}", "View {1}"],
+  pieceN: ["Pièce {1}", "Attachment {1}"],
+  remarks: ["Remarques", "Comments"],
+  decisionsMade: ["Décisions", "Decisions"],
+  presentationFile: ["Dossier de présentation", "Presentation file"],
+  widthPx: ["Largeur (px)", "Width (px)"],
+  heightPx: ["Hauteur (px)", "Height (px)"],
+} as const;
+export const studioText = translator(messages);
+
+/** Singular, then plural, in each language. */
+export const plurals = {
+  overlapsHorizontalOverflowPx: [
+    [
+      "{1} chevauchement · débordement horizontal {2} px",
+      "{1} chevauchements · débordement horizontal {2} px",
+    ],
+    ["{1} overlap · horizontal overflow {2} px", "{1} overlaps · horizontal overflow {2} px"],
+  ],
+} as const;
+export const studioCount = chooser(plurals);

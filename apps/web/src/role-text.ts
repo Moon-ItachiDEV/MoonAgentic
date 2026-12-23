@@ -29,7 +29,7 @@ export const ROLE_TEXT: Record<Role, { title: string; text: string }> = {
   },
   recherche: {
     get title() {
-      return tr("searchTitle");
+      return tr("researcher");
     },
     get text() {
       return tr("researcherHint");

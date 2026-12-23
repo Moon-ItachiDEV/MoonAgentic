@@ -1,3 +1,5 @@
+import { preparationText } from "../i18n/messages/preparation.ts";
+import { tr } from "../i18n/text.ts";
 import { stamp } from "../i18n/locale.ts";
 import { useEffect, useRef, useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -38,7 +40,7 @@ function Thumb({ blob, name }: { blob: Blob; name: string }) {
 const errorText = (e: unknown) =>
   e instanceof Error && !(e instanceof TypeError)
     ? e.message
-    : "Connexion interrompue. Reprends le transfert quand tu seras prêt.";
+    : preparationText("connectionInterruptedResumeTransferWhen");
 
 export default function PendingFiles({
   project,
@@ -119,7 +121,7 @@ export default function PendingFiles({
       if (alive.current)
         setMessage(
           controller.signal.aborted
-            ? "Transfert suspendu. Tu peux reprendre la pièce."
+            ? preparationText("transferPausedCanResumeAttachment")
             : errorText(e),
         );
     } finally {
@@ -146,47 +148,38 @@ export default function PendingFiles({
           warnings.push(file.name + " · " + errorText(e));
         }
       }
-      setMessage(warnings.join(" · ") || "Pièces conservées sur cet appareil.");
+      setMessage(warnings.join(" · ") || preparationText("attachmentsKeptDevice"));
     });
   const resume = (row: PendingFile) =>
     void run(row.key, async (signal) => {
       const image = await resumeUpload(row, signal, setSent);
       if (signal.aborted || !row.blob || !valid()) return;
       images.restore(row.key, image, row.blob);
-      setMessage("Pièce reçue par l’hôte et jointe au brouillon. Relis le message pour l’envoyer.");
+      setMessage(preparationText("attachmentReceivedHostAddedDraft"));
     });
   const discard = (row: PendingFile) =>
     void run("remove", async () => {
       await deletePending(row.key);
       try {
         await removeUpload(row);
-        setMessage("Pièce retirée.");
+        setMessage(preparationText("attachmentRemoved"));
       } catch {
-        setMessage("Copie locale retirée. L’hôte supprimera les éventuels fragments à expiration.");
+        setMessage(preparationText("localCopyRemovedHostWill"));
       }
     });
   return (
     <Sheet
       open
-      title="File de pièces jointes"
-      sub="Sur cet appareil · reprise manuelle"
+      title={tr("transferQueue")}
+      sub={preparationText("deviceResumeHand")}
       onClose={onClose}
     >
       <div className="detail-page">
-        <p>
-          Les pièces choisies ici restent 24 h dans ce navigateur, sans chiffrement supplémentaire.
-          Limite de 50 pièces et {sizeLabel(LOCAL_LIMIT)} sur cet appareil.
-        </p>
-        <small>
-          La reprise transfère le fichier à l’hôte. Pour une vidéo, elle transfère l’original sans
-          extraire d’images. Utilise « Scénario vidéo » pour limiter le partage. La reconnexion
-          seule ne transfère rien.
-        </small>
-        <h4>
-          Stockage local · {sizeLabel(bytes)} sur {sizeLabel(LOCAL_LIMIT)}
-        </h4>
+        <p>{preparationText("attachmentsChosenHereStayBrowser", sizeLabel(LOCAL_LIMIT))}</p>
+        <small>{preparationText("resumingTransfersFileHostVideo")}</small>
+        <h4>{preparationText("localStorage", sizeLabel(bytes), sizeLabel(LOCAL_LIMIT))}</h4>
         <label>
-          Ajouter à la file locale
+          {preparationText("addLocalQueue")}
           <input
             type="file"
             accept={MEDIA_ACCEPT}
@@ -201,7 +194,7 @@ export default function PendingFiles({
         {message && <p role="status">{message}</p>}
         {busy && busy !== "remove" && (
           <button className="b2 soft press" onClick={() => task.current?.abort()}>
-            Suspendre
+            {preparationText("pause")}
           </button>
         )}
         {rows.map((row, i) => {
@@ -213,18 +206,18 @@ export default function PendingFiles({
               <h4>{row.name}</h4>
               {row.blob && (
                 <small>
-                  {sizeLabel(row.blob.size)} · expiration {stamp(row.expires)}
+                  {preparationText("expires", sizeLabel(row.blob.size), stamp(row.expires))}
                 </small>
               )}
               {running && row.blob && (
                 <progress
                   value={sent}
                   max={row.blob.size}
-                  aria-label="Octets confirmés par l’hôte"
+                  aria-label={preparationText("bytesConfirmedHost")}
                 />
               )}
               {attached ? (
-                <small>Jointe au brouillon. Tu peux la retirer depuis le message.</small>
+                <small>{preparationText("addedDraftCanRemoveMessage")}</small>
               ) : (
                 <div className="detail-actions">
                   {row.blob && (
@@ -233,11 +226,11 @@ export default function PendingFiles({
                       disabled={!!busy || !roomFor(images.drafts.length, 1)}
                       onClick={() => resume(row)}
                     >
-                      Transférer ou reprendre
+                      {preparationText("transferResume")}
                     </button>
                   )}
                   <button className="b2 soft press" disabled={!!busy} onClick={() => discard(row)}>
-                    Retirer de la file
+                    {preparationText("removeQueue")}
                   </button>
                 </div>
               )}
@@ -245,7 +238,7 @@ export default function PendingFiles({
           );
         })}
         <button className="b2 soft press" onClick={onClose}>
-          Revenir au brouillon
+          {preparationText("backDraft")}
         </button>
       </div>
     </Sheet>

@@ -1,3 +1,6 @@
+import { serverText } from "../i18n/messages/server.ts";
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 import type { AgentInfo, GithubStatus } from "@moonagentic/protocol";
 import { useCallback, useEffect, useState } from "react";
@@ -35,7 +38,7 @@ export function AgentState({ agent, checking }: { agent: AgentInfo; checking?: b
     return (
       <span className="mst">
         <span className="t2-spin" />
-        Vérification
+        {settingsText("checking")}
       </span>
     );
   }
@@ -55,7 +58,7 @@ export function useAgentChecks() {
     asked[agent.id] !== undefined && asked[agent.id] === (agent.check?.at ?? null);
   const check = (agent: AgentInfo) => {
     if (!connection.send({ type: "agent.discover", agentId: agent.id })) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     setAsked((c) => ({ ...c, [agent.id]: agent.check?.at ?? null }));
@@ -81,22 +84,22 @@ export function AgentSheet(props: {
           <div className="sbody">
             {(failed || (!agent.available && agent.hint)) && (
               <div className="mcpe">
-                <span className="erp" title={failed ?? agent.hint}>
+                <span className="erp" title={failed ?? serverText(agent.hint ?? "")}>
                   <I n="warn" s={14} />
-                  {failed ?? agent.hint}
+                  {failed ?? serverText(agent.hint ?? "")}
                 </span>
               </div>
             )}
             <div className="ins">
               <div className="it ro">
-                <span className="tx">État</span>
+                <span className="tx">{settingsText("status")}</span>
                 <span className="rt">
                   <AgentState agent={agent} checking={props.checking} />
                 </span>
               </div>
               {agent.command && (
                 <div className="it ro">
-                  <span className="tx">Commande</span>
+                  <span className="tx">{settingsText("command")}</span>
                   <Value text={agent.command} mono />
                 </div>
               )}
@@ -108,13 +111,13 @@ export function AgentSheet(props: {
               )}
               {agent.login && check && !check.ok && (
                 <div className="it ro">
-                  <span className="tx">Connexion</span>
+                  <span className="tx">{settingsText("connection")}</span>
                   <Value text={agent.login} mono />
                 </div>
               )}
               {check && (
                 <div className="it ro">
-                  <span className="tx">Vérifié</span>
+                  <span className="tx">{settingsText("checked")}</span>
                   <span className="rt">{when(check.at)}</span>
                 </div>
               )}
@@ -123,7 +126,7 @@ export function AgentSheet(props: {
               <div className="ins">
                 {agent.available && (
                   <button className="it acc" disabled={props.checking} onClick={props.onCheck}>
-                    <span className="tx">Vérifier</span>
+                    <span className="tx">{settingsText("check")}</span>
                   </button>
                 )}
                 {agent.custom && (
@@ -131,19 +134,19 @@ export function AgentSheet(props: {
                     className="it dng"
                     onClick={() =>
                       setConfirm({
-                        title: `Retirer ${agent.name} ?`,
-                        text: "Ses fils restent lisibles.",
-                        action: "Retirer",
+                        title: settingsText("remove", agent.name),
+                        text: settingsText("threadsStayReadable"),
+                        action: tr("remove"),
                         run: () => {
                           if (!connection.send({ type: "agent.removeCustom", agentId: agent.id })) {
-                            throw new Error("Pas de connexion au serveur");
+                            throw new Error(tr("noConnection"));
                           }
                           props.onClose();
                         },
                       })
                     }
                   >
-                    <span className="tx">Retirer cet agent</span>
+                    <span className="tx">{settingsText("removeAgent")}</span>
                   </button>
                 )}
               </div>
@@ -172,7 +175,7 @@ export function AgentAddSheet(props: { open: boolean; onClose: () => void }) {
     setBusy(true);
     try {
       const [command, ...args] = splitCommandLine(line);
-      if (!command) throw new Error("Indique la commande qui lance l'agent.");
+      if (!command) throw new Error(settingsText("enterCommandStartsAgent"));
       await connection.request({
         type: "agent.addCustom",
         requestId: newId(),
@@ -189,13 +192,13 @@ export function AgentAddSheet(props: { open: boolean; onClose: () => void }) {
   };
 
   return (
-    <Sheet open={props.open} onClose={props.onClose} title="Ajouter un agent">
+    <Sheet open={props.open} onClose={props.onClose} title={tr("addAgent")}>
       <form className="sbody" onSubmit={add}>
         <div className="ins">
           <label className="it ro npf">
             <input
-              aria-label="Nom"
-              placeholder="Nom"
+              aria-label={settingsText("name")}
+              placeholder={settingsText("name")}
               autoComplete="off"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -205,7 +208,7 @@ export function AgentAddSheet(props: { open: boolean; onClose: () => void }) {
           <label className="it ro npf">
             <input
               className="mono"
-              aria-label="Commande qui le lance en mode ACP"
+              aria-label={settingsText("commandStartsAcpMode")}
               placeholder="mon-agent acp"
               autoComplete="off"
               spellCheck={false}
@@ -225,7 +228,7 @@ export function AgentAddSheet(props: { open: boolean; onClose: () => void }) {
             className="b2 ink press"
             disabled={busy || !name.trim() || !line.trim()}
           >
-            Ajouter
+            {tr("add")}
           </button>
         </div>
       </form>
@@ -276,36 +279,40 @@ export function GithubSheet(props: {
           )}
           <div className="ins">
             <div className="it ro">
-              <span className="tx">Compte</span>
+              <span className="tx">{settingsText("account")}</span>
               <span className="rt">
                 {checking ? (
                   <span className="mst">
                     <span className="t2-spin" />
-                    Vérification
+                    {settingsText("checking")}
                   </span>
                 ) : status?.login ? (
                   `@${status.login}`
                 ) : (
-                  (text?.label ?? "Non connecté")
+                  (text?.label ?? tr("disconnected"))
                 )}
               </span>
             </div>
             {status?.login && (
               <div className="it ro">
-                <span className="tx">Connexion</span>
+                <span className="tx">{settingsText("connection")}</span>
                 <span className="rt">{own ? "MoonAgentic" : "gh"}</span>
               </div>
             )}
             {status && (
               <div className="it ro">
                 <span className="tx">git</span>
-                <span className="rt">{status.git ? "Installé" : "Introuvable"}</span>
+                <span className="rt">
+                  {status.git ? settingsText("installed") : settingsText("notFound")}
+                </span>
               </div>
             )}
             {status && (
               <div className="it ro">
                 <span className="tx">gh</span>
-                <span className="rt">{status.gh ? "Installé" : "Absent"}</span>
+                <span className="rt">
+                  {status.gh ? settingsText("installed") : settingsText("missing")}
+                </span>
               </div>
             )}
           </div>
@@ -317,11 +324,11 @@ export function GithubSheet(props: {
           {props.open && status && !own && status.canSignIn && <GithubSignIn onSignedIn={check} />}
           <div className="ins">
             <button className="it acc" disabled={checking} onClick={check}>
-              <span className="tx">Vérifier</span>
+              <span className="tx">{settingsText("check")}</span>
             </button>
             {own && (
               <a className="it" href={GITHUB_APP_ACCESS} target="_blank" rel="noreferrer">
-                <span className="tx">Accès des organisations</span>
+                <span className="tx">{settingsText("organizationAccess")}</span>
                 <I n="ext" s={15} />
               </a>
             )}
@@ -331,9 +338,9 @@ export function GithubSheet(props: {
                 disabled={checking}
                 onClick={() =>
                   setConfirm({
-                    title: "Se déconnecter de GitHub ?",
-                    text: "Oublie la connexion sur cette machine.",
-                    action: "Se déconnecter",
+                    title: settingsText("signOutGithub"),
+                    text: settingsText("forgetsSignMachine"),
+                    action: settingsText("signOut"),
                     run: async () => {
                       await connection.ask({ type: "github.logout", requestId: newId() });
                       check();
@@ -341,7 +348,7 @@ export function GithubSheet(props: {
                   })
                 }
               >
-                <span className="tx">Se déconnecter</span>
+                <span className="tx">{settingsText("signOut")}</span>
               </button>
             )}
           </div>

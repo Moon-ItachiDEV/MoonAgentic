@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { tr } from "../i18n/text.ts";
 import type {
   Artifact,
@@ -97,7 +98,7 @@ function VersionMenu(props: {
             >
               <span className="ddt">
                 {tr("version")} {v.n}
-                {v.n === last ? " · actuelle" : ""}
+                {v.n === last ? appText("current") : ""}
                 <small>{seenAgo(v.at, now)}</small>
               </span>
               {v.n === props.shown && (

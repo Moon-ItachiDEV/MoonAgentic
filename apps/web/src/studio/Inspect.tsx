@@ -1,3 +1,6 @@
+import { region } from "../i18n/locale.ts";
+import { studioText, studioCount } from "../i18n/messages/studio.ts";
+import { tr } from "../i18n/text.ts";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { connection, newId } from "../connection.ts";
 import {
@@ -20,7 +23,20 @@ interface Props {
   valid: () => boolean;
 }
 const fit = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(v)));
-const labels = { x: "Gauche", y: "Haut", width: "Largeur", height: "Hauteur" };
+const labels = {
+  get x() {
+    return studioText("left");
+  },
+  get y() {
+    return studioText("top");
+  },
+  get width() {
+    return studioText("width");
+  },
+  get height() {
+    return studioText("height");
+  },
+};
 function bounded(area: Rect, f: Frame) {
   const x = fit(area.x, 0, f.width - 1),
     y = fit(area.y, 0, f.height - 1);
@@ -93,8 +109,10 @@ function Zone({
         start.current = undefined;
       }}
     >
-      <Picture png={target.png} alt="Capture cible" />
-      {source && <Picture png={source.png} alt="Référence superposée" opacity={opacity} />}
+      <Picture png={target.png} alt={studioText("targetCapture")} />
+      {source && (
+        <Picture png={source.png} alt={studioText("overlaidReference")} opacity={opacity} />
+      )}
       <span style={marker(area, target)} />
     </div>
   );
@@ -116,15 +134,15 @@ function Delta({ a, b, select }: { a: Frame; b: Frame; select: (rect: Rect) => v
       live = false;
     };
   }, [a, b]);
-  if (failed) return <p>Comparaison des pixels indisponible.</p>;
-  if (!result) return <p>Comparaison…</p>;
+  if (failed) return <p>{studioText("pixelComparisonUnavailable")}</p>;
+  if (!result) return <p>{studioText("comparing")}</p>;
   const { box, count } = result;
   return box ? (
     <button className="b2 soft press" onClick={() => select(box)}>
-      Annoter la différence · {count.toLocaleString()} pixels
+      {studioText("annotateDifferencePixels", count.toLocaleString(region()))}
     </button>
   ) : (
-    <p>Pixels identiques.</p>
+    <p>{studioText("identicalPixels")}</p>
   );
 }
 const title = (f: Frame) => [f.name, f.version, format(f), f.digest.slice(0, 8)].join(" · ");
@@ -182,7 +200,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
       confirm(false);
       review("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Erreur de sauvegarde.");
+      setError(e instanceof Error ? e.message : studioText("couldntSave"));
     }
   };
   const selected = noteText(board, chosen, target.threadId);
@@ -190,10 +208,10 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
     <>
       <p>{title(target)}</p>
       <small>
-        {target.source} · {new Date(target.at).toLocaleString()} · SHA-256 {target.digest}
+        {target.source} · {new Date(target.at).toLocaleString(region())} · SHA-256 {target.digest}
       </small>
       <label>
-        Référence
+        {studioText("reference")}
         <select
           value={id}
           onChange={(e) => {
@@ -203,7 +221,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
             change("");
           }}
         >
-          <option value="">Aucune</option>
+          <option value="">{tr("noneFeminine")}</option>
           {board.frames
             .filter((f) => f.id !== target.id)
             .map((f) => (
@@ -217,7 +235,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
         (matches ? (
           <>
             <label>
-              Opacité de la référence · {opacity} %
+              {studioText("referenceOpacity", opacity)}
               <input
                 type="range"
                 min={0}
@@ -232,17 +250,17 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
               b={source}
               select={(r) => {
                 adjust(r);
-                change("Différence de rendu avec " + source.version);
+                change(studioText("renderingDifference") + source.version);
               }}
             />
           </>
         ) : (
-          <p>État, thème, dimensions ou environnement différents. Superposition désactivée.</p>
+          <p>{studioText("differentStateThemeSizeEnvironment")}</p>
         ))}
       {source && (
         <details className="detail-card">
-          <summary>Voir la référence et ses remarques</summary>
-          <Picture png={source.png} alt="Capture d’origine" />
+          <summary>{studioText("viewReferenceComments")}</summary>
+          <Picture png={source.png} alt={studioText("originalCapture")} />
           {board.pins
             .filter((p) => p.frame === source.id)
             .map((p) => (
@@ -264,7 +282,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
                       });
                     }}
                   >
-                    Proposer cette zone sur la cible
+                    {studioText("suggestAreaTarget")}
                   </button>
                 )}
               </article>
@@ -274,28 +292,30 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
       <details className="detail-card" open={!!problems.length}>
         <summary>
           {target.text
-            ? `${problems.length} chevauchement${problems.length === 1 ? "" : "s"} · débordement horizontal ${target.overflow} px`
-            : "Géométrie de texte indisponible"}
+            ? studioCount(
+                "overlapsHorizontalOverflowPx",
+                problems.length,
+                problems.length,
+                target.overflow,
+              )
+            : studioText("textGeometryUnavailable")}
         </summary>
-        <small>
-          Intersection de lignes de texte visibles au-delà de 0,5 px. Un recouvrement volontaire
-          reste possible.
-        </small>
+        <small>{studioText("visibleTextLinesIntersectMore")}</small>
         {problems.slice(0, 80).map((pair, i) => (
           <button
             key={i}
             className="detail-link"
             onClick={() => {
               adjust(pair.area);
-              change(`Chevauchement de « ${pair.first} » et « ${pair.second} »`);
+              change(studioText("overlap", pair.first, pair.second));
             }}
           >
-            Annoter · {pair.first} / {pair.second}
+            {studioText("annotate", pair.first, pair.second)}
           </button>
         ))}
-        {problems.length > 80 && <small>Premières 80 paires affichées.</small>}
+        {problems.length > 80 && <small>{studioText("first80PairsShown")}</small>}
       </details>
-      <p>Trace la zone sur la cible ou précise les coordonnées en pixels.</p>
+      <p>{studioText("drawAreaTargetEnterCoordinates")}</p>
       <Zone
         target={target}
         source={matches ? source : undefined}
@@ -317,19 +337,19 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
         ))}
       </div>
       <label>
-        Remarque
+        {studioText("comment")}
         <textarea maxLength={2000} value={text} onChange={(e) => change(e.target.value)} />
       </label>
       {prior && (
         <>
-          <p>Position approximative. La remarque d’origine reste sur sa version.</p>
+          <p>{studioText("approximatePositionOriginalCommentStays")}</p>
           <label className="check-line">
             <input
               type="checkbox"
               checked={confirmed}
               onChange={(e) => confirm(e.target.checked)}
             />
-            Je confirme le nouvel emplacement
+            {studioText("iConfirmNewLocation")}
           </label>
           <button
             className="b2 soft press"
@@ -339,7 +359,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
               confirm(false);
             }}
           >
-            Annuler le report
+            {studioText("cancelMoving")}
           </button>
         </>
       )}
@@ -348,10 +368,10 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
         disabled={!text.trim() || busy || (!!prior && !confirmed)}
         onClick={savePin}
       >
-        Épingler sur la cible
+        {studioText("pinTarget")}
       </button>
       {error && <p role="alert">{error}</p>}
-      <h3>Remarques sur cette capture</h3>
+      <h3>{studioText("commentsCapture")}</h3>
       {board.pins
         .filter((p) => p.frame === target.id)
         .map((p) => (
@@ -372,19 +392,19 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
               {p.note}
             </label>
             <button className="detail-link" onClick={() => adjust(p.area)}>
-              {p.prior ? "Zone confirmée" : "Voir la zone"} · ({p.area.x}, {p.area.y}){" "}
-              {p.area.width} × {p.area.height}
+              {p.prior ? studioText("areaConfirmed") : studioText("viewArea")} · ({p.area.x},{" "}
+              {p.area.y}) {p.area.width} × {p.area.height}
             </button>
           </article>
         ))}
       {selected && (
         <button className="b2 soft press" onClick={() => review(selected)}>
-          Relire les remarques ({chosen.size})
+          {studioText("reviewComments", chosen.size)}
         </button>
       )}
       {preview && preview === selected && (
         <article className="detail-card">
-          <p>Seul ce texte sera envoyé à l’agent du fil d’origine.</p>
+          <p>{studioText("onlyTextWillSentAgent")}</p>
           <pre>{preview}</pre>
           <button
             className="b2 ink press"
@@ -393,15 +413,15 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
                 !valid() ||
                 !connection.send({ type: "thread.send", threadId: target.threadId, text: preview })
               ) {
-                setError("Connexion indisponible.");
+                setError(studioText("connectionUnavailable"));
                 return;
               }
               pick(new Set());
               review("");
-              setMessage("Envoi demandé. Vérifie le fil pour la réponse.");
+              setMessage(studioText("sendingRequestedCheckThreadAnswer"));
             }}
           >
-            Envoyer au fil
+            {studioText("sendThread")}
           </button>
         </article>
       )}

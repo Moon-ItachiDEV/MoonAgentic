@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { tr } from "../i18n/text.ts";
 import type { AgentInfo, Favorites } from "@moonagentic/protocol";
 import { useRef, useState } from "react";
 import { effortName, effortOf } from "../effort.ts";
@@ -82,7 +84,10 @@ export function ModelPill(props: {
         type="button"
         className={shown ? "tmm" : "tmm tmno"}
         aria-haspopup="dialog"
-        aria-label={`${props.label} : ${shown ?? props.none ?? "à choisir"}${effort ? `, réflexion ${effort.name}` : ""}`}
+        aria-label={
+          tr("labelled", props.label, shown ?? props.none ?? appText("choose")) +
+          (effort ? appText("thinking2", effort.name) : "")
+        }
         onClick={() => setOpen(true)}
       >
         <span className="mn">{shown ?? "—"}</span>
@@ -98,7 +103,7 @@ export function ModelPill(props: {
               aria-pressed={all}
               onClick={() => setAll((on) => !on)}
             >
-              {all ? "Favoris" : "Tous"}
+              {all ? tr("favorites") : tr("all")}
             </button>
           )}
           {props.none && line("", props.none)}
@@ -110,9 +115,9 @@ export function ModelPill(props: {
             </div>
           ))}
           {effort && (
-            <div role="radiogroup" aria-label="Réflexion">
+            <div role="radiogroup" aria-label={tr("thinking")}>
               <hr />
-              <div className="ddh">Réflexion</div>
+              <div className="ddh">{tr("thinking")}</div>
               {effort.setting.choices.map((c, i) => (
                 <button
                   key={c.id}
@@ -145,7 +150,7 @@ export function ModelPill(props: {
               aria-pressed={all}
               onClick={() => setAll((on) => !on)}
             >
-              {all ? "Favoris" : "Tous"}
+              {all ? tr("favorites") : tr("all")}
             </button>
           )
         }
@@ -186,8 +191,8 @@ export function ModelPill(props: {
             </div>
           ))}
           {effort && (
-            <div role="radiogroup" aria-label="Réflexion">
-              <div className="gl2">Réflexion</div>
+            <div role="radiogroup" aria-label={tr("thinking")}>
+              <div className="gl2">{tr("thinking")}</div>
               <div className="ins">
                 {effort.setting.choices.map((c, i) => (
                   <button

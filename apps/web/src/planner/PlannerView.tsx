@@ -1,3 +1,4 @@
+import { proceduresText } from "../i18n/messages/procedures.ts";
 import { clockLabel, date as calendarDate, region } from "../i18n/locale.ts";
 import { tr, count as plural } from "../i18n/text.ts";
 import { keyboardActive } from "../access/focus.ts";
@@ -1017,9 +1018,7 @@ export function PlannerView(props: {
                   />
                 ))}
               </span>
-              <em>
-                {done} sur {n}
-              </em>
+              <em>{proceduresText("of", done, n)}</em>
             </div>
           )}
         </div>
@@ -1108,7 +1107,7 @@ export function PlannerView(props: {
             <span className="pnpb">
               <i style={{ width: `${pc}%` }} />
             </span>
-            <span className="pnpn">{pc} %</span>
+            <span className="pnpn">{tr("percent", pc)}</span>
           </span>
         </div>
       );

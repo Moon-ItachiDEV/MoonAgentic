@@ -1,3 +1,5 @@
+import { usageText, usageCount } from "../i18n/messages/usage.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 // Réglages › Utilisation: what the agents' turns used this month, as each agent counted it,
 // where it went, the threads that used the most, and what each subscription has left.
@@ -213,7 +215,7 @@ function SliceList(props: {
                 <i style={{ width: `${barWidth}%` }} />
               </span>
               <b className="usg-v">{tokensText(g.tokens)}</b>
-              <span className="usg-pc">{Math.round(g.share * 100)} %</span>
+              <span className="usg-pc">{tr("percent", Math.round(g.share * 100))}</span>
               <Change change={g.change} />
               <I n="right" s={14} className="usg-go" />
             </button>
@@ -283,7 +285,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
     if (by === "projects") {
       const project = projects.find((p) => p.id === key);
       return {
-        name: project?.name ?? "Projet supprimé",
+        name: project?.name ?? usageText("deletedProject"),
         tint: `var(--pc-${project?.color ?? TINTS[rank % TINTS.length]})`,
       };
     }
@@ -291,12 +293,13 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
   };
   const threadName = (id: string) => {
     const thread = threads.find((t) => t.id === id);
-    if (!thread) return "Fil supprimé";
+    if (!thread) return tr("deletedThread");
     if (thread.bot) return bots.find((b) => b.id === thread.bot)?.name ?? thread.title;
-    if (thread.kind === "coordinator") return "Coordinateur";
+    if (thread.kind === "coordinator") return tr("coordinator");
     return thread.title;
   };
-  const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? "Projet supprimé";
+  const projectName = (id: string) =>
+    projects.find((p) => p.id === id)?.name ?? usageText("deletedProject");
 
   const focusRank = focus
     ? (focus.by === "projects" ? projectSlices : modelSlices).findIndex((s) => s.key === focus.key)
@@ -329,7 +332,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
     const spent = costText(g.cost);
     return [
       agent !== bareName(g.key) ? agent : undefined,
-      `${g.turns.toLocaleString(region())} tour${g.turns > 1 ? "s" : ""}`,
+      usageCount("turns", g.turns, g.turns.toLocaleString(region())),
       spent,
     ]
       .filter(Boolean)
@@ -362,46 +365,46 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
   };
 
   return (
-    <PrefPage text={`Ce que tes agents ont dépensé en ${month}, d'après leurs propres comptes.`}>
-      <section className="usg-hero" aria-label={`Tokens en ${month}`}>
-        <span className="usg-lb">Tokens en {month}</span>
+    <PrefPage text={usageText("whatAgentsSpentAccordingTheir", month)}>
+      <section className="usg-hero" aria-label={usageText("tokens", month)}>
+        <span className="usg-lb">{usageText("tokens", month)}</span>
         <div className="usg-big">
           <b>{loaded === "loading" ? "…" : tokensText(use.tokens)}</b>
-          {cost && <span>{cost} annoncés</span>}
+          {cost && <span>{usageText("announced", cost)}</span>}
           <Change change={use.change} />
         </div>
         <p className="usg-pace">
           {loaded === "loading"
             ? " "
             : loaded === "failed"
-              ? "Lecture impossible pour l'instant."
+              ? usageText("cantReadRightNow")
               : use.forecast !== undefined
-                ? `À ce rythme, ${tokensText(use.forecast)} d'ici le ${dayText(span.end)}`
+                ? usageText("rate", tokensText(use.forecast), dayText(span.end))
                 : since === undefined || use.from > span.start
-                  ? `Compté depuis le ${dayText(use.from)}`
+                  ? usageText("countedSince", dayText(use.from))
                   : " "}
         </p>
         <MonthChart use={use} span={span} loading={loaded === "loading"} />
         <div className="usg-stats">
           <div>
-            <span>Tours</span>
+            <span>{usageText("turns2")}</span>
             <b>{use.turns.toLocaleString(region())}</b>
           </div>
           <div>
-            <span>Fils</span>
+            <span>{tr("threads")}</span>
             <b>{use.threads.toLocaleString(region())}</b>
           </div>
           <div>
-            <span>Par tour</span>
+            <span>{usageText("perTurn")}</span>
             <b>{use.turns ? tokensText(use.tokens / use.turns) : "—"}</b>
           </div>
           <div>
-            <span>Modèles</span>
+            <span>{usageText("models")}</span>
             <b>{modelSlices.length}</b>
           </div>
         </div>
         {modelSlices.length > 0 && (
-          <div className="usg-mx" aria-label="Par modèle">
+          <div className="usg-mx" aria-label={usageText("model")}>
             {use.tokens > 0 && (
               <div className="usg-mxb">
                 {modelSlices.map((g, rank) => (
@@ -428,7 +431,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                 >
                   <i style={{ background: named("models", g.key, rank).tint }} />
                   {modelName(g.key)}
-                  <b>{Math.round(g.share * 100)} %</b>
+                  <b>{tr("percent", Math.round(g.share * 100))}</b>
                 </button>
               ))}
             </div>
@@ -436,12 +439,12 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
         )}
       </section>
 
-      <section className="pfs" aria-label="Où c'est parti">
+      <section className="pfs" aria-label={usageText("whereWent")}>
         <div className="pfh">
           <div className="pfht">
-            <h2>Où c'est parti</h2>
+            <h2>{usageText("whereWent")}</h2>
           </div>
-          <div className="usg-seg" role="radiogroup" aria-label="Grouper par">
+          <div className="usg-seg" role="radiogroup" aria-label={usageText("group")}>
             {(["projects", "models"] as const).map((b) => (
               <button
                 key={b}
@@ -452,7 +455,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                   setFocus(undefined);
                 }}
               >
-                {b === "projects" ? "Projets" : "Modèles"}
+                {b === "projects" ? tr("projects") : usageText("models")}
               </button>
             ))}
           </div>
@@ -466,18 +469,18 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           {...(by === "models"
             ? { title: (g: Slice) => bareName(g.key), detail: modelDetail }
             : {})}
-          empty={loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
+          empty={loaded === "loading" ? usageText("reading2") : usageText("noTurnCounted", month)}
         />
       </section>
 
-      <section className="pfs" aria-label="Ce qui a le plus consommé">
+      <section className="pfs" aria-label={usageText("whatUsedMost")}>
         <div className="pfh">
           <div className="pfht">
-            <h2>{focusName ? focusName.name : "Ce qui a le plus consommé"}</h2>
+            <h2>{focusName ? focusName.name : usageText("whatUsedMost")}</h2>
           </div>
           {focus && (
             <button className="usg-x" onClick={() => setFocus(undefined)}>
-              Tout voir
+              {tr("seeEverything")}
             </button>
           )}
         </div>
@@ -486,11 +489,15 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
             <div className="usg-ft">
               <b>{tokensText(focusUse.tokens)}</b>
               <span>
-                {use.tokens ? Math.round((focusUse.tokens / use.tokens) * 100) : 0} % de {month}
+                {usageText(
+                  "of",
+                  use.tokens ? Math.round((focusUse.tokens / use.tokens) * 100) : 0,
+                  month,
+                )}
               </span>
               <Change change={focusUse.change} />
             </div>
-            <span className="usg-lb">Jour par jour</span>
+            <span className="usg-lb">{usageText("dayDay")}</span>
             <DayBars use={focusUse} span={span} tint={focusName.tint} />
             <span className="usg-lb sm">
               {dayText(span.start)} – {dayText(span.today)}
@@ -498,7 +505,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
             {mix.length > 0 && (
               <>
                 <span className="usg-lb usg-spl">
-                  {mixBy === "models" ? "Modèles utilisés" : "Projets"}
+                  {mixBy === "models" ? usageText("modelsUsed") : tr("projects")}
                 </span>
                 <div className="usg-split">
                   {mix.map((m, rank) => {
@@ -515,7 +522,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                           <i style={{ width: `${barWidth}%` }} />
                         </span>
                         <b>{tokensText(m.tokens)}</b>
-                        <span>{Math.round(m.share * 100)} %</span>
+                        <span>{tr("percent", Math.round(m.share * 100))}</span>
                       </div>
                     );
                   })}
@@ -527,7 +534,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
         <div className="ins">
           {top.length === 0 ? (
             <div className="it ro usg-none">
-              {loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
+              {loaded === "loading" ? usageText("reading2") : usageText("noTurnCounted", month)}
             </div>
           ) : (
             top.map((t) => {
@@ -538,8 +545,13 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                   <span className="tx">
                     {threadName(t.threadId)}
                     <small>
-                      {t.turns} tour{t.turns > 1 ? "s" : ""} · {projectName(t.projectId)}
-                      {t.models.length > 0 && ` · ${modelsText(t.models)}`}
+                      {usageCount(
+                        "turns3",
+                        t.turns,
+                        t.turns,
+                        projectName(t.projectId),
+                        (t.models.length > 0 && ` · ${modelsText(t.models)}`) || "",
+                      )}
                     </small>
                   </span>
                   <span className="usg-tv">

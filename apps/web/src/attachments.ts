@@ -1,5 +1,6 @@
 // The server's side of the images joined to messages: sent before the message, read back
 // with the token, which an <img> address cannot carry.
+import { appText } from "./i18n/messages/app.ts";
 import type { ImageRef } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { connection, newId } from "./connection.ts";
@@ -32,7 +33,7 @@ export async function uploadImage(
     const body = (await response.json().catch(() => null)) as
       (Partial<ImageRef> & { message?: string }) | null;
     if (!response.ok || !body?.id)
-      throw new Error(body?.message ?? `Le fichier n'a pas pu être envoyé (${response.status}).`);
+      throw new Error(body?.message ?? appText("fileCouldntSent", response.status));
     return body as ImageRef;
   } catch (error) {
     // abort() may win after the server persisted the file. The cancel request
@@ -40,7 +41,7 @@ export async function uploadImage(
     if (!response || response.ok || signal?.aborted)
       void fetch(PATH, { method: "DELETE", headers, keepalive: true }).catch(() => undefined);
     if (signal?.aborted || response) throw error;
-    throw new Error("Pas de connexion : le fichier n'est pas parti.");
+    throw new Error(appText("noConnectionFileNotSent"));
   }
 }
 
@@ -73,12 +74,12 @@ export async function uploadVideoFrame(
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error("Pas de connexion : l'aperçu vidéo n'est pas parti.");
+    throw new Error(appText("noConnectionVideoPreviewNot"));
   }
   const body = (await response.json().catch(() => null)) as
     (Partial<ImageRef> & { message?: string }) | null;
   if (!response.ok || !body?.id) {
-    throw new Error(body?.message ?? `L'aperçu vidéo n'a pas pu être envoyé (${response.status}).`);
+    throw new Error(body?.message ?? appText("videoPreviewCouldntSent", response.status));
   }
   return body as ImageRef;
 }
@@ -103,7 +104,7 @@ export async function fetchPlaybackUrl(
     message?: string;
   } | null;
   if (!response.ok || !body?.url) {
-    throw new Error(body?.message ?? `Vidéo introuvable (${response.status}).`);
+    throw new Error(body?.message ?? appText("videoNotFound", response.status));
   }
   return { url: body.url, expiresAt: body.expiresAt ?? Date.now() + 60_000 };
 }
@@ -192,7 +193,7 @@ async function fetchImage(threadId: string, id: string, frameId?: string): Promi
       headers: authorization(),
     },
   );
-  if (!response.ok) throw new Error(`Image introuvable (${response.status}).`);
+  if (!response.ok) throw new Error(appText("imageNotFound", response.status));
   const blob = await response.blob();
   return { url: URL.createObjectURL(blob), blob };
 }
@@ -235,7 +236,7 @@ export async function imageBlob(threadId: string, id: string): Promise<Blob> {
     `${PATH}/${encodeURIComponent(threadId)}/${encodeURIComponent(id)}`,
     { headers: authorization() },
   );
-  if (!response.ok) throw new Error(`Fichier introuvable (${response.status}).`);
+  if (!response.ok) throw new Error(appText("fileNotFound", response.status));
   return response.blob();
 }
 

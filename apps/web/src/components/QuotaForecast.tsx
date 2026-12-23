@@ -1,7 +1,11 @@
+import { serverText } from "../i18n/messages/server.ts";
+import { usageText } from "../i18n/messages/usage.ts";
+import { tr } from "../i18n/text.ts";
 import { stamp } from "../i18n/locale.ts";
-import type { AgentInfo, FavoriteRef, QuotaScenario } from "@moonagentic/protocol";
+import type { AgentInfo, FavoriteRef, QuotaScenario, Role } from "@moonagentic/protocol";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
+import { ROLE_TEXT } from "../role-text.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 
 export function QuotaForecast({
@@ -24,9 +28,12 @@ export function QuotaForecast({
     return (
       (a?.name ?? m.agentId) +
       " · " +
-      (a?.models?.find((x) => x.id === m.model)?.name ?? (m.model || "Modèle par défaut"))
+      (a?.models?.find((x) => x.id === m.model)?.name ?? (m.model || tr("defaultModel")))
     );
   };
+  // Without a thread, each line is a role, sent by its id.
+  const heading = (label: string) =>
+    (selected ? undefined : ROLE_TEXT[label as Role]?.title) ?? label;
   useEffect(() => {
     let live = true;
     setAnswer(undefined);
@@ -44,7 +51,7 @@ export function QuotaForecast({
           if (live) setAnswer(reply);
         },
         () => {
-          if (live) setError("Simulation indisponible. Vérifie le projet et la connexion.");
+          if (live) setError(usageText("simulationUnavailableCheckProjectConnection"));
         },
       );
     return () => {
@@ -54,15 +61,15 @@ export function QuotaForecast({
   return (
     <Sheet
       open
-      title="Simuler une limite"
+      title={usageText("simulateLimit")}
       onClose={onClose}
-      sub="Lecture seule · aucune session lancée"
+      sub={usageText("readOnlyNoSessionStarted")}
     >
       <div className="detail-page">
         <label>
-          Modèle qui atteint sa limite
+          {usageText("modelReachesLimit")}
           <select value={selected} onChange={(e) => select(e.target.value)}>
-            <option value="">Tous les rôles · modèles principaux</option>
+            <option value="">{usageText("allRolesMainModels")}</option>
             {threads
               .filter((t) => t.projectId === projectId && !t.bot)
               .map((t) => (
@@ -74,81 +81,72 @@ export function QuotaForecast({
         </label>
         <label className="check-line">
           <input type="checkbox" checked={unknown} onChange={(e) => setUnknown(e.target.checked)} />
-          Supposer tous les quotas inconnus
+          {usageText("assumeAllQuotasUnknown")}
         </label>
-        <small>
-          En cas de limites successives, l’hôte examine d’abord les choix du projet, puis le secours
-          du rôle. Il peut essayer un modèle dont le quota est inconnu. Les données en cache peuvent
-          dater. Crédits, pourcentages et devises restent séparés.
-        </small>
+        <small>{usageText("whenLimitsFollowOneAnother")}</small>
         <button className="b2 soft press" onClick={() => setTick((n) => n + 1)}>
-          Recalculer avec les données en mémoire
+          {usageText("computeAgainDataMemory")}
         </button>
         {error && <p role="alert">{error}</p>}
-        {answer && <small>Simulation du {stamp(answer.at)}</small>}
+        {answer && <small>{usageText("simulation", stamp(answer.at))}</small>}
         {answer?.lines.map((row) => {
           let rank = 0;
           return (
             <section className="detail-card" key={row.label}>
-              <h4>{row.label}</h4>
-              {row.primary && <p>Limite simulée · {name(row.primary)}</p>}
+              <h4>{heading(row.label)}</h4>
+              {row.primary && <p>{usageText("simulatedLimit", name(row.primary))}</p>}
               {row.unavailable ? (
-                <p>{row.unavailable}</p>
+                <p>{serverText(row.unavailable)}</p>
               ) : (
                 <>
                   {row.choices.map((m, i) => (
                     <div key={i}>
                       <p>
                         <b>
-                          {m.reason ? "Écarté" : `Essai ${++rank}`} · {name(m.ref)}
+                          {m.reason ? usageText("ruledOut") : tr("benchRound", ++rank)} ·{" "}
+                          {name(m.ref)}
                         </b>{" "}
-                        · {m.via === "role" ? "rôle" : "projet"}
+                        · {m.via === "role" ? usageText("role") : usageText("project")}
                       </p>
-                      {m.reason && <p>{m.reason}</p>}
+                      {m.reason && <p>{serverText(m.reason)}</p>}
                       <small>
                         {m.quota === "unknown"
-                          ? "Quota inconnu"
+                          ? usageText("unknownQuota")
                           : m.quota === "spent"
-                            ? "Limite atteinte"
-                            : "Aucune limite active connue"}
-                        {m.readAt && " · relevé du " + stamp(m.readAt)}
-                        {m.reset && " · réinitialisation prévue le " + stamp(m.reset)}
+                            ? usageText("limitReached")
+                            : usageText("noKnownActiveLimit")}
+                        {m.readAt && usageText("reading") + stamp(m.readAt)}
+                        {m.reset && usageText("resetPlanned") + stamp(m.reset)}
                       </small>
                       {m.extra.map((s, n) => (
-                        <p key={n}>{s}</p>
+                        <p key={n}>{s.split(" · ").map(serverText).join(" · ")}</p>
                       ))}
                       {m.losses.map((s, n) => (
-                        <p key={n}>{s}</p>
+                        <p key={n}>{serverText(s)}</p>
                       ))}
                       {!m.reason && (
                         <p>
                           {m.back
                             ? row.returnAt
-                              ? "Retour à vérifier à partir du " + stamp(row.returnAt + 60_000)
-                              : "Retour automatique prévu · date inconnue"
-                            : "Pas de retour automatique après réussite"}
+                              ? usageText("returnChecked") + stamp(row.returnAt + 60_000)
+                              : usageText("automaticReturnPlannedDateUnknown")
+                            : usageText("noAutomaticReturnAfterSuccess")}
                         </p>
                       )}
                     </div>
                   ))}
                   <p>
-                    {rank ? "Après épuisement des secours" : "Sans secours admissible"} ·{" "}
-                    {row.resume
-                      ? "attente et nouvelle vérification du quota"
-                      : "arrêt, reprise manuelle"}
+                    {rank ? usageText("afterFallbacksRunOut") : usageText("noEligibleFallback")} ·{" "}
+                    {row.resume ? usageText("waitCheckQuotaAgain") : usageText("stopResumeHand")}
                   </p>
                 </>
               )}
             </section>
           );
         })}
-        <small>
-          La date de retour dépend du dernier relevé et de la fin du tour. Si la date est inconnue,
-          l’hôte peut réessayer après 30 minutes. Les outils et les capacités réelles restent à
-          confirmer par l’agent.
-        </small>
+        <small>{usageText("returnDateDependsLatestReading")}</small>
         <button className="b2 soft press" onClick={onClose}>
-          Fermer la simulation
+          {usageText("closeSimulation")}
         </button>
       </div>
     </Sheet>

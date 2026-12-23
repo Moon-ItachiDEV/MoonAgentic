@@ -1,3 +1,5 @@
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import type { HermesAllow, HermesNotify, HermesStatus, ModelChoice } from "@moonagentic/protocol";
 import { useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -10,23 +12,19 @@ import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { copyText } from "./RemoteAccess.tsx";
 import { Row, Toggle } from "./Settings.tsx";
 
-const ALLOW: [keyof HermesAllow, string, string?][] = [
+const ALLOW: [keyof HermesAllow, () => string, () => string][] = [
   [
     "coordinators",
-    "Écrire aux coordinateurs",
-    "Il peut confier une demande à un projet, comme si tu l'écrivais",
+    () => settingsText("hermesCoordinators"),
+    () => settingsText("hermesCoordinatorsHint"),
   ],
-  ["threads", "Écrire dans un fil", "Il peut ajouter un mot à un travail déjà en cours"],
-  [
-    "requests",
-    "Répondre aux demandes des agents",
-    "Il peut dire oui ou non à ta place quand un agent demande la permission",
-  ],
+  ["threads", () => settingsText("hermesThreads"), () => settingsText("hermesThreadsHint")],
+  ["requests", () => settingsText("hermesRequests"), () => settingsText("hermesRequestsHint")],
 ];
-const NOTIFY: [keyof HermesNotify, string, string][] = [
-  ["done", "Fil terminé", "Dès qu'un travail est fini"],
-  ["waiting", "Fil qui t'attend", "Quand un agent a besoin de ta réponse pour continuer"],
-  ["prReady", "PR prête à fusionner", "Quand une pull request est verte et n'attend plus que toi"],
+const NOTIFY: [keyof HermesNotify, () => string, () => string][] = [
+  ["done", () => settingsText("hermesDone"), () => settingsText("hermesDoneHint")],
+  ["waiting", () => settingsText("hermesWaiting"), () => settingsText("hermesWaitingHint")],
+  ["prReady", () => settingsText("hermesPrReady"), () => settingsText("hermesPrReadyHint")],
 ];
 
 /**
@@ -84,7 +82,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
   const reading = asked !== undefined && asked === (agent?.check?.at ?? null);
   const discover = () => {
     if (!connection.send({ type: "agent.discover", agentId: "hermes" })) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     setAsked(agent?.check?.at ?? null);
@@ -110,27 +108,35 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
             {hermes.connected && (
               <small>
                 {hermes.lastSeen
-                  ? `Dernier appel ${seenAgo(hermes.lastSeen, now)}`
-                  : "Il ne t'a pas encore écrit"}
+                  ? settingsText("lastCall", seenAgo(hermes.lastSeen, now))
+                  : settingsText("hasntWrittenYet")}
               </small>
             )}
           </span>
           <span className="rt">
-            {hermes.connected ? <span className="dvon">Connecté</span> : "Non connecté"}
+            {hermes.connected ? (
+              <span className="dvon">{tr("connected")}</span>
+            ) : (
+              tr("disconnected")
+            )}
           </span>
         </div>
         {hermes.connected && hermes.gateway && (
           <Row
-            title="Passerelle Discord"
+            title={settingsText("discordGateway")}
             text={hermes.gateway.running ? undefined : hermes.gateway.reason}
           >
             <span className="rt">
-              {hermes.gateway.running ? <span className="dvon">En marche</span> : "Arrêtée"}
+              {hermes.gateway.running ? (
+                <span className="dvon">{settingsText("running")}</span>
+              ) : (
+                settingsText("stopped")
+              )}
             </span>
           </Row>
         )}
         {hermes.connected && hermes.setup && (
-          <Row title="Réglage de Hermes" text={setupText(hermes)} />
+          <Row title={settingsText("hermesSetup")} text={setupText(hermes)} />
         )}
         {!hermes.connected ? (
           <button
@@ -138,7 +144,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
             disabled={busy}
             onClick={() => void request({ type: "hermes.connect", requestId: newId() })}
           >
-            <span className="tx">Connecter</span>
+            <span className="tx">{settingsText("connect")}</span>
           </button>
         ) : (
           <>
@@ -148,7 +154,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
                 disabled={busy || running}
                 onClick={() => void request({ type: "hermes.gateway", requestId: newId() })}
               >
-                <span className="tx">Démarrer la passerelle</span>
+                <span className="tx">{settingsText("startGateway")}</span>
               </button>
             )}
             {/* Also when Hermes was connected before MoonAgentic could set it up itself. */}
@@ -159,20 +165,20 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
             >
               <span className="tx">
                 {connecting
-                  ? "Réglage en cours…"
+                  ? settingsText("settingUp")
                   : hermes.setup?.state === "failed"
-                    ? "Réessayer"
-                    : "Réappliquer le réglage"}
+                    ? tr("retry")
+                    : settingsText("applySetupAgain")}
               </span>
             </button>
             {(!hermes.setup || hermes.setup.state === "failed") && (
               <button className="it acc" onClick={() => void copy()}>
                 <span className="tx">
                   {copied === "ok"
-                    ? "Copié"
+                    ? tr("copied")
                     : copied === "failed"
-                      ? "Copie impossible"
-                      : "Copier le réglage pour config.yaml"}
+                      ? settingsText("couldntCopy")
+                      : settingsText("copySettingsConfigYaml")}
                 </span>
               </button>
             )}
@@ -182,17 +188,17 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
       {error && <p className="erx">{error}</p>}
 
       <div className="gl2">
-        Modèle
-        <small>Celui avec lequel Hermes réfléchit et te répond.</small>
+        {tr("model")}
+        <small>{settingsText("oneHermesThinksAnswers")}</small>
       </div>
       <div className="ins">
         {changing ? (
-          <Row title="Modèle par défaut" text="Changement et relance de Hermes en cours">
+          <Row title={tr("defaultModel")} text={settingsText("changingRestartingHermes")}>
             <span className="rt">{shownModel(hermes, current)}</span>
           </Row>
         ) : choices.length && !running ? (
           <ChoiceRow
-            title="Modèle par défaut"
+            title={tr("defaultModel")}
             value={current?.id ?? ""}
             shown={shownModel(hermes, current)}
             choices={choices}
@@ -200,17 +206,17 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
           />
         ) : (
           <>
-            <Row title="Modèle par défaut" text={hermes.model ? undefined : hermes.modelError}>
+            <Row title={tr("defaultModel")} text={hermes.model ? undefined : hermes.modelError}>
               <span className="rt">{shownModel(hermes, current)}</span>
             </Row>
             {!choices.length && (
               <button className="it acc" disabled={!agent?.available || reading} onClick={discover}>
                 <span className="tx">
                   {reading
-                    ? "Lecture des modèles…"
+                    ? tr("fetchingModels")
                     : modelsError
-                      ? "Réessayer de lire ses modèles"
-                      : "Lire ses modèles"}
+                      ? settingsText("tryReadingModelsAgain")
+                      : tr("fetchModels")}
                   {!reading && modelsError && <small className="erx">{modelsError}</small>}
                 </span>
               </button>
@@ -220,22 +226,22 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
         {hermes.modelSetup?.state === "failed" && (
           <div className="it ro">
             <span className="tx">
-              Changement de modèle
-              <small className="erx">{hermes.modelSetup.error ?? "Échec"}</small>
+              {settingsText("changingModel")}
+              <small className="erx">{hermes.modelSetup.error ?? tr("failure")}</small>
             </span>
           </div>
         )}
       </div>
 
       <div className="gl2">
-        Hermes peut
-        <small>Ce qu'il a le droit de faire ici quand tu lui écris sur Discord.</small>
+        {settingsText("hermesCan")}
+        <small>{settingsText("whatMayDoHereWhen")}</small>
       </div>
       <div className="ins">
         {ALLOW.map(([key, label, text]) => (
-          <Row key={key} title={label} text={text}>
+          <Row key={key} title={label()} text={text()}>
             <Toggle
-              label={label}
+              label={label()}
               on={hermes.allow[key]}
               disabled={busy}
               onChange={(on) => void set({ allow: { [key]: on } })}
@@ -245,14 +251,14 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
       </div>
 
       <div className="gl2">
-        Prévenir sur Discord
-        <small>MoonAgentic poste lui-même un message dans ton salon, même sans Hermes.</small>
+        {settingsText("notifyDiscord")}
+        <small>{settingsText("moonagenticItselfPostsMessageChannel")}</small>
       </div>
       <div className="ins">
         {hermes.webhook ? (
           <>
-            <Row title="Webhook du salon">
-              <span className="rt">{tested ? "Test envoyé" : "Réglé"}</span>
+            <Row title={settingsText("channelWebhook")}>
+              <span className="rt">{tested ? settingsText("testSent") : tr("addressed")}</span>
             </Row>
             <button
               className="it acc"
@@ -264,7 +270,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
                 })
               }
             >
-              <span className="tx">Envoyer un message de test</span>
+              <span className="tx">{settingsText("sendTestMessage")}</span>
             </button>
           </>
         ) : (
@@ -272,7 +278,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
             <label className="it ro npf">
               <input
                 className="mono"
-                aria-label="Adresse du webhook Discord"
+                aria-label={settingsText("discordWebhookAddress")}
                 placeholder="https://discord.com/api/webhooks/…"
                 autoComplete="off"
                 spellCheck={false}
@@ -294,15 +300,15 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
                   })
                 }
               >
-                <span className="tx">Enregistrer le webhook</span>
+                <span className="tx">{settingsText("saveWebhook")}</span>
               </button>
             )}
           </>
         )}
         {NOTIFY.map(([key, label, text]) => (
-          <Row key={key} title={label} text={text}>
+          <Row key={key} title={label()} text={text()}>
             <Toggle
-              label={label}
+              label={label()}
               on={hermes.notify[key]}
               disabled={busy || !hermes.webhook}
               onChange={(on) => void set({ notify: { [key]: on } })}
@@ -314,8 +320,8 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
       {hermes.log.length > 0 && (
         <>
           <div className="gl2">
-            Dernières actions
-            <small>Ce que Hermes a fait pour toi ces derniers temps.</small>
+            {settingsText("latestActions")}
+            <small>{settingsText("whatHermesDidLately")}</small>
           </div>
           <div className="ins">
             {hermes.log.slice(0, 8).map((a) => (
@@ -335,7 +341,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
               disabled={busy}
               onClick={() => void set({ webhook: null }).then((ok) => ok && setTested(false))}
             >
-              <span className="tx">Retirer le webhook</span>
+              <span className="tx">{settingsText("removeWebhook")}</span>
             </button>
           )}
           {hermes.connected && (
@@ -343,15 +349,15 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
               className="it red"
               onClick={() =>
                 setConfirm({
-                  title: "Couper l'accès de Hermes ?",
-                  text: "Il ne pourra plus rien faire ici. Tu pourras le reconnecter quand tu veux.",
-                  action: "Couper",
+                  title: settingsText("cutOffHermessAccess"),
+                  text: settingsText("wontAbleDoAnythingHere"),
+                  action: settingsText("cutOff"),
                   run: async () =>
                     void (await connection.request({ type: "hermes.cut", requestId: newId() })),
                 })
               }
             >
-              <span className="tx">Couper l'accès de Hermes</span>
+              <span className="tx">{settingsText("cutOffHermessAccess2")}</span>
             </button>
           )}
         </div>
@@ -365,13 +371,13 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
 function setupText(hermes: HermesStatus): string | undefined {
   const setup = hermes.setup;
   if (!setup) return undefined;
-  if (setup.state === "running") return "Réglage et relance de Hermes en cours";
-  if (setup.state === "failed") return setup.error ?? "Échec";
-  return "config.yaml écrit · Hermes relancé";
+  if (setup.state === "running") return settingsText("settingUpRestartingHermes");
+  if (setup.state === "failed") return setup.error ?? tr("failure");
+  return settingsText("configYamlWrittenHermesRestarted");
 }
 
 const shownModel = (hermes: HermesStatus, current: ModelChoice | undefined) =>
-  current ? modelLabel(current) : (hermes.model?.model ?? "Inconnu");
+  current ? modelLabel(current) : (hermes.model?.model ?? tr("compareModelsUnknown"));
 
 const choiceOf = (hermes: HermesStatus) =>
   hermes.model

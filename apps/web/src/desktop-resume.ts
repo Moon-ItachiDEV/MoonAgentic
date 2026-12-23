@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 import type { ReviewFile } from "@moonagentic/protocol";
 import type { State } from "./state.ts";
 
@@ -131,33 +132,35 @@ export function restore(
   const now = totals(s);
   if (!before)
     return {
-      message:
-        "Le contexte précédent est indisponible. Les accès ont été revérifiés. Aucune action rejouée.",
+      message: appText("previousContextUnavailableAccessChecked"),
     };
   const changes = s.threads.filter((t) => t.updatedAt > before.at).length;
   const summary =
-    `Fils modifiés depuis la veille · ${changes}. Travaux actifs · ${before.running} → ${now.running}. Demandes · ${before.pending} → ${now.pending}. ` +
-    (before.uncertain
-      ? `Opérations sans confirmation · ${before.uncertain}. Vérifie leur résultat dans le fil. `
-      : "") +
-    "Aucune action rejouée.";
+    appText(
+      "threadsChangedSinceSleepActive",
+      changes,
+      before.running,
+      now.running,
+      before.pending,
+      now.pending,
+    ) +
+    (before.uncertain ? appText("unconfirmedOperationsCheckTheirResult", before.uncertain) : "") +
+    appText("noActionReplayed");
   const missing = (reason: string) => ({ message: reason + " " + summary });
   if (before.thread !== thread || before.project !== project)
-    return missing("Destination différente. Les panneaux précédents restent fermés.");
+    return missing(appText("differentDestinationPreviousPanelsStay"));
   const open = (p?: string) =>
     !!p && s.projects.some((x) => x.id === p && !x.locked && !x.archived);
   const target = s.threads.find((t) => t.id === thread && !t.archived && open(t.projectId));
   if ((thread && !target) || (project && !open(project)))
-    return missing("Cible supprimée, archivée ou verrouillée. Retrouve-la dans Projets.");
+    return missing(appText("targetDeletedArchivedLockedFind"));
   const side =
     before.side &&
     s.threads.find((t) => t.id === before.side && !t.archived && t.projectId === project);
   const reasons: string[] = [];
-  if (before.side && !side)
-    reasons.push("Le deuxième fil est indisponible. Choisis un fil du projet.");
-  if (before.plan && !target?.plan?.entries.length) reasons.push("Ce plan n’est plus disponible.");
-  if (before.review && !target?.workspace)
-    reasons.push("La branche à relire n’est plus disponible.");
+  if (before.side && !side) reasons.push(appText("secondThreadUnavailableChooseThread"));
+  if (before.plan && !target?.plan?.entries.length) reasons.push(appText("planNoLongerAvailable"));
+  if (before.review && !target?.workspace) reasons.push(appText("branchReviewNoLongerAvailable"));
   return {
     view: {
       thread,
@@ -225,9 +228,9 @@ export function resumeReview(v: ReviewView, marks: Marks) {
     shown,
     message:
       v.incomplete || (v.shown && !shown) || selection.size !== chosen.size
-        ? "Fichier déplacé, modifié ou invérifiable. Retrouve-le dans la liste avant de l’inclure."
+        ? appText("fileMovedChangedImpossibleCheck")
         : v.reader
-          ? "Choisis à nouveau le fichier à lire dans le dossier."
+          ? appText("chooseFileReadFolderAgain")
           : undefined,
   };
 }

@@ -1,3 +1,4 @@
+import { serverText } from "./i18n/messages/server.ts";
 import { tr } from "./i18n/text.ts";
 import { permissionText } from "./i18n/messages/permission.ts";
 // What waits on the user, as the decision card above the composer shows it: permission
@@ -222,7 +223,7 @@ export function permissionChoices(options: PermissionOption[]): Choice[] {
   if (!thread) {
     return rest.map((o) => ({
       value: o.optionId,
-      label: o.name,
+      label: serverText(o.name),
       description: PERMISSION_NOTE[o.kind],
     }));
   }

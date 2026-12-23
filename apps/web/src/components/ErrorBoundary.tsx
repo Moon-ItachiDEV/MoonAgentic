@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { tr } from "../i18n/text.ts";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { reportUiError } from "../diagnostics.ts";
 
@@ -51,10 +53,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return (
       <div className="view">
         <div className="gate2" role="alert">
-          <b>Impossible d'afficher cet écran.</b>
+          <b>{appText("screenCantShown")}</b>
           {error.message && <p className="pcw t-err">{error.message}</p>}
           <button className="b2 ink press" type="button" onClick={this.reload}>
-            Recharger
+            {tr("refreshContent")}
           </button>
         </div>
       </div>
@@ -69,11 +71,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 export function AppFailed({ error, reload }: { error: Error; reload: () => void }) {
   return (
     <div className="gate2" role="alert">
-      <h1>MoonAgentic n'a pas pu s'afficher</h1>
-      <span className="ppill">Tes agents continuent sur le serveur</span>
+      <h1>{appText("moonagenticCouldntDisplayed")}</h1>
+      <span className="ppill">{appText("agentsKeepWorkingServer")}</span>
       {error.message && <p className="pcw t-err">{error.message}</p>}
       <button className="b2 ink press" type="button" onClick={reload}>
-        Recharger
+        {tr("refreshContent")}
       </button>
     </div>
   );

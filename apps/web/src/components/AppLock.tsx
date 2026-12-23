@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { count, tr } from "../i18n/text.ts";
 import type { Thread } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appLock, watchIdle } from "../app-lock.ts";
@@ -11,7 +13,7 @@ export function PinDots({ count, state }: { count: number; state: "" | "busy" | 
     <div
       className={`pin${state === "bad" ? " err" : state === "ok" ? " ok" : ""}`}
       role="img"
-      aria-label={`${count} chiffres sur 6`}
+      aria-label={appText("digits6", count)}
     >
       {[0, 1, 2, 3, 4, 5].map((i) => (
         <i key={i} className={i < count ? "full" : ""} />
@@ -32,7 +34,7 @@ export function PinPad({ onKey, disabled }: { onKey: (key: string) => void; disa
             key={k}
             type="button"
             data-a="pin:del"
-            aria-label="Effacer"
+            aria-label={appText("clear")}
             disabled={disabled}
             onClick={() => onKey(k)}
           >
@@ -215,7 +217,7 @@ export function AppLock({
       id="lockl"
       role={locked ? "dialog" : undefined}
       aria-modal={locked ? true : undefined}
-      aria-label={locked ? "App verrouillée" : undefined}
+      aria-label={locked ? appText("appLocked") : undefined}
       aria-hidden={!locked}
       tabIndex={-1}
     >
@@ -223,19 +225,19 @@ export function AppLock({
         <div className="lkin">
           <div className="lkpill glass" role="status">
             <I n="lock" s={14} />
-            Verrouillé
+            {tr("locked")}
             {working > 0 && (
               <>
                 <i />
                 <b className="ld" />
-                {working} au travail
+                {tr("workingCount", working)}
               </>
             )}
             {waiting > 0 && (
               <>
                 <i />
                 <b className="wd" />
-                {waiting} {waiting > 1 ? "t'attendent" : "t'attend"}
+                {count("waitingForYou", waiting, waiting)}
               </>
             )}
           </div>

@@ -1,3 +1,4 @@
+import { number } from "./i18n/locale.ts";
 import type { PlanEntry } from "@moonagentic/protocol";
 
 /** How far the agent is in its own plan: steps done out of all, and whether all are. */
@@ -22,7 +23,7 @@ export function planDuration(entries: PlanEntry[], now?: number): number | undef
 export function duration(ms: number): string {
   const s = Math.max(0, ms) / 1000;
   if (s < 0.1) return "< 0,1 s";
-  if (s < 10) return `${s.toFixed(1).replace(".", ",")} s`;
+  if (s < 10) return `${number(s, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
   if (s < 60) return `${Math.round(s)} s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} min ${String(Math.floor(s % 60)).padStart(2, "0")} s`;
