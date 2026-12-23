@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { useEffect, useState } from "react";
 import { fileSize } from "../file-tree.ts";
 import { type FileLink, fileLink, refName } from "../local-files.ts";
@@ -34,11 +35,11 @@ export function FileViewer(props: { threadId: string; fileRef: string; onClose: 
           <>
             <a className="ivs press" href={link.url} target="_blank" rel="noopener noreferrer">
               <I n="ext" s={18} />
-              Ouvrir
+              {tr("open")}
             </a>
             <a className="ivs press" href={link.url} download={name}>
               <I n="dl" s={18} />
-              Télécharger
+              {tr("download")}
             </a>
           </>
         )
@@ -51,7 +52,7 @@ export function FileViewer(props: { threadId: string; fileRef: string; onClose: 
           <small>{error}</small>
         </div>
       ) : !link ? (
-        <span className="t2-spin" role="status" aria-label="Chargement" />
+        <span className="t2-spin" role="status" aria-label={tr("load")} />
       ) : image ? (
         <img src={link.url} alt={name} />
       ) : (

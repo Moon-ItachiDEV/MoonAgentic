@@ -1,3 +1,6 @@
+import { number } from "./i18n/locale.ts";
+import { appText } from "./i18n/messages/app.ts";
+import { tr } from "./i18n/text.ts";
 import { permissionText } from "./i18n/messages/permission.ts";
 import { JourneyClient } from "./journey/client.ts";
 import { receivedMessage } from "./transfers.ts";
@@ -11,8 +14,6 @@ import {
   type ActivityPage,
   type ServerJournal,
   type ServerMessage,
-  TOO_BIG_TO_SEND,
-  tooLongText,
 } from "@moonagentic/protocol";
 import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
 import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
@@ -96,8 +97,7 @@ export const TICKET_TIMEOUT_MS = 5_000;
 /** A connection that does not open within this long is given up for a new one. */
 export const OPEN_TIMEOUT_MS = 10_000;
 /** Said on the pairing screen of a device the computer took its access from. */
-export const DEVICE_REMOVED =
-  "Cet appareil a été retiré depuis l'ordinateur. Appaire-le à nouveau pour t'en servir.";
+export const deviceRemoved = () => appText("deviceRemoved");
 /** Set on a device whose access was taken back, so that the reason survives a reload. */
 const REMOVED_KEY = "moonagentic.removed";
 /** Actions of the user's that are sent again when the connection died under them. */
@@ -117,8 +117,7 @@ const MAX_UNCONFIRMED = 50;
  */
 const MAX_KEPT = 1000;
 /** Said of an action refused because so many wait already. */
-export const TOO_MANY_WAITING =
-  "Trop d'actions attendent la connexion : celle-ci n'est pas partie. Réessaie une fois reconnecté.";
+export const tooManyWaiting = () => appText("tooManyWaiting");
 /** How long before it expires a ticket for the next connection is no longer used. */
 const SPARE_MARGIN_MS = 5000;
 /** How long a notice stays: long enough to read it, a longer one staying longer. */
@@ -127,11 +126,9 @@ export const noticeMs = (message: string) => Math.min(10_000, 4_000 + 50 * messa
  * Said of a request whose connection died before the answer, when the server that read it
  * cannot be asked again: it may be done, and doing it again would make it twice.
  */
-export const LOST_UNKNOWN =
-  "La connexion a été coupée pendant ta demande : vérifie si elle a abouti avant de recommencer.";
+export const lostUnknown = () => appText("lostUnknown");
 /** Said when something the user did could not leave. */
-export const NOT_SENT =
-  "Pas de connexion : ton action n'est pas partie. Réessaie une fois reconnecté.";
+export const notSent = () => appText("notSent");
 
 /** The messages whose text is one to an agent, written in a composer. */
 const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
@@ -151,8 +148,8 @@ function refusedText(message: ClientMessage, frame = JSON.stringify(message)): s
     "text" in message &&
     (message.text?.length ?? 0) > MAX_MESSAGE_CHARS
   )
-    return tooLongText(MAX_MESSAGE_CHARS);
-  return tooBigToSend(frame) ? TOO_BIG_TO_SEND : undefined;
+    return appText("messageTooLong", number(MAX_MESSAGE_CHARS).replace(/\s/g, " "));
+  return tooBigToSend(frame) ? appText("tooBigToSend") : undefined;
 }
 
 /**
@@ -553,7 +550,7 @@ export class Connection {
         const why = error instanceof Error ? error.message : String(error);
         if (this.usableToken()) {
           // Already paired: it connects as before, and says why the link did nothing.
-          this.notify(`Appairage refusé : ${why}`);
+          this.notify(appText("pairingRefused", why));
           void this.open();
         } else {
           this.pairError = why;
@@ -561,7 +558,7 @@ export class Connection {
         }
       });
     } else if (!this.usableToken()) {
-      if (wasRemoved()) this.pairError = DEVICE_REMOVED;
+      if (wasRemoved()) this.pairError = deviceRemoved();
       this.state = { ...this.state, status: "unauthorized" };
     } else {
       void this.open();
@@ -637,15 +634,15 @@ export class Connection {
         body: JSON.stringify({ code, name: deviceName(navigator.userAgent) }),
       });
     } catch {
-      throw new Error("Pas de connexion au serveur MoonAgentic.");
+      throw new Error(tr("offlineServer"));
     }
     const body = (await response.json().catch(() => null)) as {
       token?: string;
       message?: string;
     } | null;
-    if (response.status === 429) throw new Error("Trop d'essais : réessaie dans une minute.");
+    if (response.status === 429) throw new Error(appText("tooManyAttemptsTryAgain"));
     if (!response.ok || !body?.token) {
-      throw new Error(body?.message ?? `Le serveur a répondu ${response.status}.`);
+      throw new Error(body?.message ?? appText("serverAnswered", response.status));
     }
     this.keep(body.token);
     this.unconfirmed = [];
@@ -684,7 +681,7 @@ export class Connection {
       /* Already disconnected. */
     }
     this.unconfirmed = [];
-    this.failPending(LOST_UNKNOWN);
+    this.failPending(lostUnknown());
     this.set({
       ...this.state,
       ready: false,
@@ -909,11 +906,7 @@ export class Connection {
         if (sendId) {
           this.unconfirmed = this.unconfirmed.filter((m) => m.sendId !== sendId);
         }
-        reject(
-          new Error(
-            pending.again ? LOST_UNKNOWN : "Le serveur MoonAgentic n'a pas répondu à temps.",
-          ),
-        );
+        reject(new Error(pending.again ? lostUnknown() : appText("moonagenticServerDidNotAnswer")));
       }, timeoutMs);
       this.pending.set(toSend.requestId, {
         resolve: (reply) => resolve(reply as ReplyTo<T["type"]>),
@@ -940,8 +933,8 @@ export class Connection {
           (this.socket?.readyState === WebSocket.OPEN &&
           KEPT_UNTIL_CONFIRMED.has(toSend.type) &&
           this.unconfirmed.length >= MAX_KEPT
-            ? TOO_MANY_WAITING
-            : NOT_SENT);
+            ? tooManyWaiting()
+            : notSent());
         reject(new Error(reason));
       }
     });
@@ -963,12 +956,12 @@ export class Connection {
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       });
     } catch {
-      throw new Error("Pas de connexion au serveur MoonAgentic.");
+      throw new Error(tr("offlineServer"));
     }
     const body = (await response.json().catch(() => null)) as (T & { message?: string }) | null;
     if (!response.ok || !body) {
       throw new ApiError(
-        body?.message ?? `Le serveur a répondu ${response.status}.`,
+        body?.message ?? appText("serverAnswered", response.status),
         response.status,
       );
     }
@@ -1173,13 +1166,13 @@ export class Connection {
       // Which threads are shown is told again once connected; anything else is an action
       // of the user's that did not leave, and they are told so.
       if (message.type !== "thread.open" && message.type !== "thread.leave") {
-        this.notify(NOT_SENT);
+        this.notify(notSent());
       }
       return false;
     }
     if (kept) {
       if (this.unconfirmed.length >= MAX_KEPT) {
-        this.notify(TOO_MANY_WAITING);
+        this.notify(tooManyWaiting());
         return false;
       }
       this.socket.send(frame);
@@ -1239,7 +1232,7 @@ export class Connection {
             return;
           }
           // Refused for good: no request waiting to be asked again will be.
-          this.failPending(LOST_UNKNOWN);
+          this.failPending(lostUnknown());
           this.unconfirmed = [];
           this.set({ ...this.state, status: "unauthorized" });
           return;
@@ -1298,7 +1291,7 @@ export class Connection {
         ...this.state,
         status: "open",
         // What could not leave can now: the notice that said so is out of date.
-        notice: this.state.notice === NOT_SENT ? null : this.state.notice,
+        notice: this.state.notice === notSent() ? null : this.state.notice,
         // The server's disk/memory may have recovered while away: the snapshot that follows
         // re-asserts either notice if still active.
         storageError: null,
@@ -1433,7 +1426,7 @@ export class Connection {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.stopHeartbeat();
-    this.failPending(LOST_UNKNOWN);
+    this.failPending(lostUnknown());
     this.unconfirmed = [];
     this.confirmedAt.clear();
     this.spare = undefined;
@@ -1461,7 +1454,7 @@ export class Connection {
     }
 
     this.token = null;
-    this.pairError = DEVICE_REMOVED;
+    this.pairError = deviceRemoved();
     this.set({ ...initialState, status: "unauthorized" });
     const alreadyRemoved = saved === null && wasRemoved();
     const forgotten = forgetRemoved();
@@ -1504,7 +1497,7 @@ export class Connection {
       if (!epoch || p.epoch !== epoch) {
         clearTimeout(p.timer);
         this.pending.delete(requestId);
-        p.reject(new Error(LOST_UNKNOWN));
+        p.reject(new Error(lostUnknown()));
         continue;
       }
       p.again = false;
@@ -1552,7 +1545,7 @@ export class Connection {
       if (this.token !== usedToken || this.tokenChanged(storedToken())) {
         return this.scheduleRetry();
       }
-      this.failPending(LOST_UNKNOWN);
+      this.failPending(lostUnknown());
       this.unconfirmed = [];
       this.set({ ...this.state, status: "unauthorized" });
     });

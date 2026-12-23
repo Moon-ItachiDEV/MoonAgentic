@@ -1,3 +1,4 @@
+import { backupText } from "../i18n/messages/backup.ts";
 import type { Profile } from "./archive.ts";
 import { PROFILES_DB as database } from "../local-databases.ts";
 import { phraseKey } from "../privacy-key.ts";
@@ -47,7 +48,7 @@ export async function unseal(row: Sealed, phrase: string): Promise<Profile> {
       plain.fill(0);
     }
   } catch {
-    throw Error("Phrase incorrecte ou profil endommagé.");
+    throw Error(backupText("wrongPassphraseDamagedProfile"));
   }
 }
 /** Add-only commits. An abort rolls back the one transaction including the list entry. */
@@ -60,10 +61,10 @@ function access<T>(
   return new Promise<T>((resolve, reject) => {
     const db = indexedDB.open(database, 1);
     let blocked = false;
-    db.onerror = () => reject(Error("Stockage de cet appareil indisponible."));
+    db.onerror = () => reject(Error(backupText("storageDeviceUnavailable")));
     db.onblocked = () => {
       blocked = true;
-      reject(Error("Stockage occupé dans une autre fenêtre."));
+      reject(Error(backupText("storageUseAnotherWindow")));
     };
     db.onupgradeneeded = () =>
       db.result.createObjectStore(storeName, { keyPath: "id" }).createIndex("time", "at");
@@ -72,7 +73,7 @@ function access<T>(
       try {
         if (blocked) return;
         signal?.throwIfAborted();
-        if (allowed && !allowed()) throw Error("Profil indisponible. Recommence la simulation.");
+        if (allowed && !allowed()) throw Error(backupText("profileUnavailableRunSimulationAgain"));
         const tx = conn.transaction(storeName, write ? "readwrite" : "readonly");
         let result: T;
         const cancel = () => {
@@ -90,7 +91,7 @@ function access<T>(
         };
         tx.onabort = () => {
           clean();
-          reject(signal?.reason ?? Error("Import annulé ou stockage plein."));
+          reject(signal?.reason ?? Error(backupText("importCancelledStorageFull")));
         };
         action(tx.objectStore(storeName), (value) => {
           result = value;
@@ -124,7 +125,7 @@ export async function openProfile(id: string, phrase: string) {
     const get = store.get(id);
     get.onsuccess = () => done(get.result);
   });
-  if (!row) throw Error("Ce profil n’existe plus sur cet appareil.");
+  if (!row) throw Error(backupText("profileNoLongerExistsDevice"));
   return unseal(row, phrase);
 }
 export async function commitProfile(

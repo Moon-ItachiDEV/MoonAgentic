@@ -2,6 +2,8 @@
 // the agents keep working. The server keeps the code and checks it; this device only
 // remembers that it is locked, so that reloading the page does not open it, and its other
 // windows of the app lock with it.
+import { appText } from "./i18n/messages/app.ts";
+import { tr } from "./i18n/text.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { isPageHidden, onPageVisibility } from "./visibility.ts";
 
@@ -24,8 +26,18 @@ const writeTimestamp = (key: string, value: number | undefined): void => {
 
 /** When the app locks by itself: never, as soon as it is out of sight, or after a while away. */
 export const LOCK_AFTER = [
-  { value: "never", label: "Jamais" },
-  { value: "0", label: "Immédiatement" },
+  {
+    value: "never",
+    get label() {
+      return tr("never");
+    },
+  },
+  {
+    value: "0",
+    get label() {
+      return appText("immediately");
+    },
+  },
   { value: "1", label: "1 min" },
   { value: "5", label: "5 min" },
   { value: "15", label: "15 min" },

@@ -1,3 +1,4 @@
+import { serverText } from "./i18n/messages/server.ts";
 import { time, date, region } from "./i18n/locale.ts";
 import { tr } from "./i18n/text.ts";
 // Kept apart from the views, so it is easy to test.
@@ -106,13 +107,13 @@ export function quotaWarning(
     level,
     text:
       level === "full"
-        ? tr("limitReached", agentName, worst.short)
-        : tr("usedQuota", agentName, formatPercent(worst.usedPercent), worst.short),
+        ? tr("limitReached", agentName, serverText(worst.short))
+        : tr("usedQuota", agentName, formatPercent(worst.usedPercent), serverText(worst.short)),
     // On a phone the line holds no more than this (audit N29).
     brief:
       level === "full"
-        ? tr("limitShort", worst.short)
-        : `${formatPercent(worst.usedPercent)} (${worst.short})`,
+        ? tr("limitShort", serverText(worst.short))
+        : `${formatPercent(worst.usedPercent)} (${serverText(worst.short)})`,
     ...(when ? { when } : {}),
   };
 }

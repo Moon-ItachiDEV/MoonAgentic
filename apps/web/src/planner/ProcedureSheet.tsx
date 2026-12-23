@@ -1,3 +1,4 @@
+import { proceduresText } from "../i18n/messages/procedures.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, Project } from "@moonagentic/protocol";
 import { useLayoutEffect, useState } from "react";
@@ -73,16 +74,16 @@ export function Procedure({
     const encoded = JSON.stringify(next);
     writePref(key, encoded);
     if (readPref(key) !== encoded) {
-      setStatus("Stockage indisponible. Le modèle n’a pas été enregistré.");
+      setStatus(proceduresText("storageUnavailableTemplateNotSaved"));
       return;
     }
     setSaved(next);
-    setStatus(`Modèle ${slot + 1} enregistré sur cet appareil.`);
+    setStatus(proceduresText("templateSavedDevice", slot + 1));
   };
   const create = async () => {
     if (!preview || !ready || busy) return;
     if (at <= Date.now()) {
-      setError("Choisis un départ à venir.");
+      setError(proceduresText("chooseStartFuture"));
       return;
     }
     setBusy(true);
@@ -96,31 +97,39 @@ export function Procedure({
       });
       onCreated(projectId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Création refusée.");
+      setError(e instanceof Error ? e.message : proceduresText("creationRefused"));
       setBusy(false);
     }
   };
   return (
-    <Sheet title={preview ? "Aperçu de la procédure" : "Procédures"} open onClose={onClose}>
+    <Sheet
+      title={preview ? proceduresText("procedurePreview") : tr("procedures")}
+      open
+      onClose={onClose}
+    >
       <div className="detail-page" key={String(preview)}>
         {error && <p role="alert">{error}</p>}
         {preview ? (
           <>
             <h3>
-              {project?.name ?? "Projet indisponible"} · {stamp(at)}
+              {project?.name ?? proceduresText("projectUnavailable")} · {stamp(at)}
             </h3>
-            <p>
-              Accès avec confirmation. Pour valider une étape en pause, reprends-la depuis son menu.
-              Elle attendra aussi la fin de sa dépendance.
-            </p>
+            <p>{proceduresText("accessConfirmationApprovePausedStep")}</p>
             {plans.map((p, i) => (
               <div className="detail-card" key={i}>
                 <h4>
-                  Étape {i + 1} · {p.after === undefined ? "Au départ" : `Après ${p.after + 1}`}{" "}
-                  {p.pause ? "· Pause manuelle" : ""}
+                  {proceduresText(
+                    "step",
+                    i + 1,
+                    p.after === undefined
+                      ? proceduresText("start")
+                      : proceduresText("after", p.after + 1),
+                    p.pause ? proceduresText("manualPause") : "",
+                  )}
                 </h4>
                 <small>
-                  {agents.find((a) => a.id === p.agentId)?.name ?? "Choix du coordinateur"}
+                  {agents.find((a) => a.id === p.agentId)?.name ??
+                    proceduresText("coordinatorsChoice")}
                 </small>
                 <p style={{ whiteSpace: "pre-wrap" }}>{p.text}</p>
               </div>
@@ -134,28 +143,24 @@ export function Procedure({
                   setError("");
                 }}
               >
-                Modifier
+                {tr("edit")}
               </button>
               <button
                 className="b2 ink press"
                 disabled={busy || !ready}
                 onClick={() => void create()}
               >
-                Créer les {plans.length} tâches
+                {proceduresText("createTasks", plans.length)}
               </button>
             </div>
-            {!ready && (
-              <p role="status">
-                Vérifie le départ, les agents et le projet avant de créer le plan.
-              </p>
-            )}
+            {!ready && <p role="status">{proceduresText("checkStartAgentsProjectBefore")}</p>}
           </>
         ) : (
           <>
             <section className="detail-card">
-              <h3>Modèle sur cet appareil</h3>
+              <h3>{proceduresText("templateDevice")}</h3>
               <label>
-                Emplacement
+                {proceduresText("location")}
                 <select
                   value={slot}
                   onChange={(e) => {
@@ -166,27 +171,30 @@ export function Procedure({
                 >
                   {Array.from({ length: 5 }, (_, i) => (
                     <option key={i} value={i}>
-                      Modèle {i + 1} · {saved[i] ? `${saved[i]!.length} étapes` : "Libre"}
+                      {proceduresText(
+                        "template",
+                        i + 1,
+                        saved[i]
+                          ? proceduresText("steps", saved[i]!.length)
+                          : proceduresText("free"),
+                      )}
                     </option>
                   ))}
                 </select>
               </label>
-              <small>
-                Seuls les intitulés prédéfinis, les liens et les pauses sont conservés. Les
-                paramètres et les agents sont propres à ce lancement.
-              </small>
+              <small>{proceduresText("onlyPresetTitlesLinksPauses")}</small>
               <div className="detail-actions">
                 <button className="b2 soft press" onClick={() => change(delivery)}>
-                  Livraison type
+                  {proceduresText("standardRelease")}
                 </button>
                 <button className="b2 soft press" onClick={() => change(saved[slot] ?? delivery)}>
-                  Recharger
+                  {tr("refreshContent")}
                 </button>
               </div>
             </section>
-            <h3>Paramètres du lancement</h3>
+            <h3>{proceduresText("launchSettings")}</h3>
             <label>
-              Projet destinataire
+              {proceduresText("destinationProject")}
               <select
                 value={projectId}
                 onChange={(e) => {
@@ -200,7 +208,7 @@ export function Procedure({
                   setProject(e.target.value);
                 }}
               >
-                <option value="">Choisir un projet</option>
+                <option value="">{proceduresText("chooseProject")}</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -209,13 +217,11 @@ export function Procedure({
               </select>
             </label>
             {projectId && projects.length > 1 && (
-              <small>Un changement de projet efface les paramètres du lancement.</small>
+              <small>{proceduresText("changingProjectClearsLaunchSettings")}</small>
             )}
-            {!projects.length && (
-              <p>Ouvre un projet et choisis son coordinateur pour utiliser une procédure.</p>
-            )}
+            {!projects.length && <p>{proceduresText("openProjectChooseCoordinatorUse")}</p>}
             <label>
-              Départ sur cet appareil
+              {proceduresText("startDevice")}
               <input
                 type="datetime-local"
                 value={when}
@@ -225,7 +231,7 @@ export function Procedure({
             </label>
             {invalidTime && <p role="alert">{tr("plannerInvalidTime")}</p>}
             <label>
-              Objectif commun
+              {proceduresText("sharedGoal")}
               <textarea
                 rows={2}
                 maxLength={1500}
@@ -234,7 +240,7 @@ export function Procedure({
               />
             </label>
             <label>
-              Preuve à fournir à chaque étape (facultatif)
+              {proceduresText("evidenceProvideEachStepOptional")}
               <input
                 maxLength={600}
                 value={evidence}
@@ -244,21 +250,21 @@ export function Procedure({
             {phases.map((p, i) => (
               <section className="detail-card" key={i}>
                 <label>
-                  Étape {i + 1}
+                  {proceduresText("step2", i + 1)}
                   <select
                     value={p.action}
                     onChange={(e) => patch(i, { action: Number(e.target.value) })}
                   >
                     {actions.map((a, j) => (
                       <option key={j} value={j}>
-                        {a}
+                        {a()}
                       </option>
                     ))}
                   </select>
                 </label>
                 {i > 0 && (
                   <label>
-                    Déclenchement
+                    {proceduresText("trigger")}
                     <select
                       value={p.after ?? ""}
                       onChange={(e) =>
@@ -267,22 +273,22 @@ export function Procedure({
                         })
                       }
                     >
-                      <option value="">Au départ</option>
+                      <option value="">{proceduresText("start")}</option>
                       {phases.slice(0, i).map((_, j) => (
                         <option key={j} value={j}>
-                          Après l’étape {j + 1}
+                          {proceduresText("afterStep", j + 1)}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
                 <label>
-                  Agent responsable
+                  {proceduresText("agentCharge")}
                   <select
                     value={roles[i] ?? ""}
                     onChange={(e) => setRoles({ ...roles, [i]: e.target.value })}
                   >
-                    <option value="">Choix du coordinateur</option>
+                    <option value="">{proceduresText("coordinatorsChoice")}</option>
                     {agents
                       .filter((a) => a.available)
                       .map((a) => (
@@ -298,7 +304,7 @@ export function Procedure({
                     checked={p.pause}
                     onChange={(e) => patch(i, { pause: e.target.checked })}
                   />
-                  Pause avant l’étape {i + 1}
+                  {proceduresText("pauseBeforeStep", i + 1)}
                 </label>
               </section>
             ))}
@@ -310,7 +316,7 @@ export function Procedure({
                   setPhases([...phases, { action: 0, after: phases.length - 1, pause: true }])
                 }
               >
-                Ajouter une étape
+                {proceduresText("addStep")}
               </button>
               <button
                 className="b2 soft press"
@@ -320,20 +326,20 @@ export function Procedure({
                   setPhases(phases.slice(0, -1));
                 }}
               >
-                Retirer la dernière
+                {proceduresText("removeLastOne")}
               </button>
             </div>
             <button className="b2 soft press" onClick={save}>
-              {saved[slot] ? "Remplacer" : "Enregistrer"} le modèle {slot + 1}
+              {proceduresText(
+                "template2",
+                saved[slot] ? proceduresText("replace") : proceduresText("save"),
+                slot + 1,
+              )}
             </button>
             {status && <p role="status">{status}</p>}
-            {!ready && (
-              <small>
-                Pour ouvrir l’aperçu, choisis un projet, un départ à venir et un objectif.
-              </small>
-            )}
+            {!ready && <small>{proceduresText("openPreviewChooseProjectStart")}</small>}
             <button className="b2 ink press" disabled={!ready} onClick={() => setPreview(true)}>
-              Prévisualiser la procédure
+              {proceduresText("previewProcedure")}
             </button>
           </>
         )}

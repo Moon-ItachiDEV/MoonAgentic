@@ -1,3 +1,5 @@
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import {
   type AgentInfo,
   MASCOT_COLORS,
@@ -33,20 +35,25 @@ export function MascotSettings({ agents: all }: { agents: AgentInfo[] }) {
   return (
     <>
       <div className="gl2">
-        Agents
-        <small>La lune qui s'anime à côté de chaque agent pendant qu'il travaille.</small>
+        {tr("agents")}
+        <small>{settingsText("moonMovesNextEachAgent")}</small>
       </div>
       <div className="ins">
         {agents.map((a) => (
           <button key={a.id} className="it mjr" onClick={() => setPicked(a.id)}>
             {a.mascot && (
               <span className="mjm" data-moon={a.mascot.color}>
-                <moon-mascot shape={a.mascot.shape} color={a.mascot.color} expression="idle" />
+                <moon-mascot
+                  shape={a.mascot.shape}
+                  color={a.mascot.color}
+                  expression="idle"
+                  label={settingsText("winkMascot")}
+                />
               </span>
             )}
             <span className="tx">{a.name}</span>
             <span className="rt">
-              {a.mascot ? MASCOT_SHAPE_NAMES[a.mascot.shape] : "Aucune"}
+              {a.mascot ? MASCOT_SHAPE_NAMES[a.mascot.shape] : tr("noneFeminine")}
               <I n="right" s={15} />
             </span>
           </button>
@@ -60,18 +67,18 @@ export function MascotSettings({ agents: all }: { agents: AgentInfo[] }) {
                 shape={mascot.shape}
                 color={mascot.color}
                 expression="idle"
-                label={`Faire un clin d’œil à ${agent.name}`}
+                label={settingsText("wink", agent.name)}
               />
             </div>
           )}
-          <div className="gl2">Forme</div>
+          <div className="gl2">{settingsText("shape")}</div>
           <div className="ins">
-            <div className="msh" role="group" aria-label="Forme">
+            <div className="msh" role="group" aria-label={settingsText("shape")}>
               <button aria-pressed={!mascot} onClick={() => choose(null)}>
                 <span>
                   <I n="x" s={18} />
                 </span>
-                Aucune
+                {tr("noneFeminine")}
               </button>
               {MASCOT_SHAPES.map((shape) => (
                 <button
@@ -80,16 +87,21 @@ export function MascotSettings({ agents: all }: { agents: AgentInfo[] }) {
                   onClick={() => choose({ shape, color: mascot?.color ?? "ice" })}
                 >
                   <span data-moon={mascot?.color ?? "ice"}>
-                    <moon-mascot shape={shape} color={mascot?.color ?? "ice"} expression="idle" />
+                    <moon-mascot
+                      shape={shape}
+                      color={mascot?.color ?? "ice"}
+                      expression="idle"
+                      label={settingsText("winkMascot")}
+                    />
                   </span>
                   {MASCOT_SHAPE_NAMES[shape]}
                 </button>
               ))}
             </div>
           </div>
-          <div className="gl2">Teinte</div>
+          <div className="gl2">{settingsText("tint")}</div>
           <div className="ins">
-            <div className="mtw" role="group" aria-label="Couleur">
+            <div className="mtw" role="group" aria-label={settingsText("color")}>
               {MASCOT_COLORS.map((color) => (
                 <button
                   key={color}

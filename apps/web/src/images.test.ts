@@ -41,7 +41,7 @@ describe("images joined to a message", () => {
     const clip = new File([new Uint8Array(16)], "clip.mp4", { type: "video/mp4" });
     expect(await I.prepareImage(clip)).toEqual({ blob: clip, name: "clip.mp4" });
     const huge = { name: "huge.mp4", type: "video/mp4", size: MAX_VIDEO_BYTES + 1 } as File;
-    await expect(I.prepareImage(huge)).rejects.toThrow(I.TOO_HEAVY_VIDEO);
+    await expect(I.prepareImage(huge)).rejects.toThrow(I.tooHeavyVideo());
 
     for (const [w, h, ew, eh] of [
       [800, 600, 800, 600],

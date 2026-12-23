@@ -43,6 +43,15 @@ export function translator<const T extends Record<string, readonly [string, stri
 }
 export const tr = translator(catalog);
 
+type Plural = readonly [readonly [string, string], readonly [string, string]];
+/** The same, for messages that have a singular and a plural: the number picks the form. */
+export function chooser<const T extends Record<string, Plural>>(messages: T) {
+  return <K extends keyof T & string>(key: K, n: number, ...fields: Fields<T[K][0][1]>): string => {
+    const lang = locale().language;
+    return formatMessage(messages[key]![lang === "fr" ? 0 : 1][form(lang, n)], fields, pseudo);
+  };
+}
+
 export const plurals = {
   characters: [
     ["{1} caractère", "{1} caractères"],
@@ -107,6 +116,30 @@ export const plurals = {
   unread: [
     ["{1} message non lu", "{1} messages non lus"],
     ["{1} unread message", "{1} unread messages"],
+  ],
+  commits: [
+    ["{1} commit", "{1} commits"],
+    ["{1} commit", "{1} commits"],
+  ],
+  branches: [
+    ["{1} branche", "{1} branches"],
+    ["{1} branch", "{1} branches"],
+  ],
+  waitingForYou: [
+    ["{1} t'attend", "{1} t'attendent"],
+    ["{1} waiting for you", "{1} waiting for you"],
+  ],
+  addressed: [
+    ["{1} réglée", "{1} réglées"],
+    ["{1} resolved", "{1} resolved"],
+  ],
+  passedChecks: [
+    ["{1} contrôle réussi", "{1} contrôles réussis"],
+    ["{1} check passed", "{1} checks passed"],
+  ],
+  activeServers: [
+    ["{1} actif", "{1} actifs"],
+    ["{1} active", "{1} active"],
   ],
   activeRoutines: [
     ["{1} active", "{1} actives"],

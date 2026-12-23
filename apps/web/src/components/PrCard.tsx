@@ -1,4 +1,4 @@
-import { tr } from "../i18n/text.ts";
+import { count, tr } from "../i18n/text.ts";
 import { openDelivery } from "../delivery/open.ts";
 import {
   PR_WATCH_TRIES,
@@ -121,11 +121,7 @@ export function MergeSheet(props: {
           )}
           <div className="mgk">
             <code title={pr.head}>{pr.head.slice(0, 12)}</code>
-            {passed > 0 && (
-              <span className="okp">
-                {passed > 1 ? tr("manyChecksPassed", passed) : tr("oneCheckPassed", passed)}
-              </span>
-            )}
+            {passed > 0 && <span className="okp">{count("passedChecks", passed, passed)}</span>}
             {pr.conflicts === false && <span className="okp">{tr("noConflict")}</span>}
           </div>
         </div>
@@ -185,7 +181,7 @@ function RemarksSheet(props: {
   const toggleDone = (
     <button key="done" className="rvw" onClick={() => setShowDone(!showDone)}>
       <I n={showDone ? "down" : "right"} s={14} />
-      {done.length} {done.length > 1 ? tr("addressedMany") : tr("addressedOne")}
+      {count("addressed", done.length, done.length)}
     </button>
   );
   const send = (ids: string[]) => {

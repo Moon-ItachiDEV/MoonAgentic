@@ -1,3 +1,5 @@
+import { projectText } from "../i18n/messages/project.ts";
+import { tr } from "../i18n/text.ts";
 import {
   type GithubRepo,
   type GithubStatus,
@@ -17,7 +19,7 @@ import {
   repoFullName,
 } from "../github.ts";
 import { COLOR_NAME } from "../project-colors.ts";
-import { findProjectIcons, PROJECT_ICON_PREFIX, PROJECT_ICONS } from "../project-icons.ts";
+import { findProjectIcons, PROJECT_ICON_PREFIX, projectIconLabel } from "../project-icons.ts";
 import { shortAgo } from "../project-threads.ts";
 import { Dropdown } from "../v2/Dropdown.tsx";
 import { I } from "../v2/I.tsx";
@@ -115,10 +117,10 @@ export function LookMenu(props: {
       start
       role="dialog"
       className={`icp${props.color ? ` pc-${props.color}` : ""}`}
-      label="Icône et couleur"
+      label={projectText("iconColor")}
       onClose={props.onClose}
     >
-      <div className="icsw" role="radiogroup" aria-label="Couleur">
+      <div className="icsw" role="radiogroup" aria-label={projectText("color")}>
         {PROJECT_COLORS.map((c) => (
           <button
             key={c}
@@ -135,21 +137,21 @@ export function LookMenu(props: {
       <label className="icq">
         <I n="search" s={14} />
         <input
-          aria-label="Chercher une icône"
-          placeholder="Chercher"
+          aria-label={projectText("searchIcon")}
+          placeholder={tr("find")}
           autoComplete="off"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
-      <div className="ipk" role="radiogroup" aria-label="Icône">
+      <div className="ipk" role="radiogroup" aria-label={projectText("icon")}>
         {showFolder && (
           <button
             type="button"
             role="radio"
             aria-checked={!props.icon}
-            aria-label="Dossier"
-            title="Dossier"
+            aria-label={tr("folder")}
+            title={tr("folder")}
             onClick={() => props.onIcon("")}
           >
             <I n="folder" s={18} />
@@ -161,8 +163,8 @@ export function LookMenu(props: {
             type="button"
             role="radio"
             aria-checked={props.icon === PROJECT_ICON_PREFIX + name}
-            aria-label={PROJECT_ICONS[name][0]}
-            title={PROJECT_ICONS[name][0]}
+            aria-label={projectIconLabel(name)}
+            title={projectIconLabel(name)}
             onClick={() => props.onIcon(PROJECT_ICON_PREFIX + name)}
           >
             <svg width={18} height={18} aria-hidden="true">
@@ -171,7 +173,7 @@ export function LookMenu(props: {
           </button>
         ))}
       </div>
-      {found.length === 0 && !showFolder && <p className="snone">Aucune icône</p>}
+      {found.length === 0 && !showFolder && <p className="snone">{projectText("noIcon")}</p>}
     </Dropdown>
   );
 }
@@ -281,7 +283,13 @@ function Body({
     : !!folder.trim() && !!localName;
   const chosen = gh ? !!fullName : !!folder.trim();
   const isProject = gh && !!already?.projectId;
-  const action = !gh ? "Créer" : isProject ? "Ouvrir" : already ? "Créer" : "Cloner";
+  const action = !gh
+    ? projectText("create")
+    : isProject
+      ? tr("open")
+      : already
+        ? projectText("create")
+        : projectText("clone");
   // On a phone the name is asked once the folder is chosen, and starts again with it. On an
   // iPad or a computer it is typed first: it stays.
   const forgetName = () => {
@@ -303,14 +311,14 @@ function Body({
     <form className={roomy ? "sbody npd" : "sbody"} onSubmit={submit}>
       {roomy && (
         <>
-          <div className="npfl">Nom</div>
+          <div className="npfl">{projectText("name")}</div>
           <div className="npnm">
             <button
               ref={lookButton}
               type="button"
               className="npic"
               aria-haspopup="dialog"
-              aria-label="Icône et couleur"
+              aria-label={projectText("iconColor")}
               disabled={busy || isProject}
               onClick={() => setLookOpen((on) => !on)}
             >
@@ -320,7 +328,7 @@ function Body({
               />
             </button>
             <input
-              aria-label={gh && !already ? "Nom du dossier" : "Nom du projet"}
+              aria-label={gh && !already ? projectText("folderName") : tr("projectName")}
               autoComplete="off"
               spellCheck={false}
               placeholder={
@@ -329,8 +337,8 @@ function Body({
                     ? (already?.name ?? repoFolderName(repo))
                     : leaf(folder.trim())
                   : gh
-                    ? "Choisis un dépôt"
-                    : "Choisis un dossier"
+                    ? projectText("chooseRepository")
+                    : projectText("chooseFolder")
               }
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -358,7 +366,7 @@ function Body({
       >
         {roomy && (
           <div className="npbh">
-            <b>{gh ? "Dépôt" : "Dossier"}</b>
+            <b>{gh ? projectText("repository") : tr("folder")}</b>
             <SourceTabs gh={gh} busy={busy} onPick={switchTo} small />
           </div>
         )}
@@ -367,9 +375,11 @@ function Body({
           className={roomy ? "npl" : undefined}
           style={roomy ? undefined : { display: "contents" }}
         >
-          {!gh && roomy && freeFolders.length > 0 && <div className="nps">Suggéré</div>}
+          {!gh && roomy && freeFolders.length > 0 && (
+            <div className="nps">{projectText("suggested")}</div>
+          )}
           {!gh && (
-            <div className="ins" role="group" aria-label="Dossiers git trouvés sur cette machine">
+            <div className="ins" role="group" aria-label={projectText("gitFoldersFoundMachine")}>
               {local === null && (
                 <div className="fvn">
                   <span className="t2-spin" />
@@ -402,12 +412,14 @@ function Body({
                 <label className="it ro npf">
                   <input
                     className="mono"
-                    aria-label="Dossier"
+                    aria-label={tr("folder")}
                     autoFocus
                     autoComplete="off"
                     spellCheck={false}
                     placeholder={
-                      local?.parent ? joinPath(local.parent, "mon-projet") : "~/mon-projet"
+                      local?.parent
+                        ? joinPath(local.parent, "mon-projet")
+                        : projectText("myProject")
                     }
                     value={folder}
                     onChange={(e) => setFolder(e.target.value)}
@@ -426,7 +438,7 @@ function Body({
                   }}
                 >
                   {mark(false, "folder")}
-                  <span className="tx">Autre dossier</span>
+                  <span className="tx">{projectText("anotherFolder")}</span>
                   <I n="right" s={15} />
                 </button>
               )}
@@ -447,10 +459,12 @@ function Body({
                 <I n="search" s={17} />
                 <input
                   className={signedIn ? undefined : "mono"}
-                  aria-label="Dépôt"
+                  aria-label={projectText("repository")}
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={signedIn ? "Rechercher un dépôt" : "https://github.com/…/…"}
+                  placeholder={
+                    signedIn ? projectText("searchRepository") : "https://github.com/…/…"
+                  }
                   value={query}
                   onChange={(e) => {
                     setQuery(e.target.value);
@@ -465,17 +479,19 @@ function Body({
                 </div>
               )}
               {signedIn && !github.error && roomy && shown.length > 0 && (
-                <div className="nps">Tes dépôts</div>
+                <div className="nps">{projectText("repositories")}</div>
               )}
               {signedIn && !github.error && (
-                <div className="ins" role="group" aria-label="Tes dépôts GitHub">
+                <div className="ins" role="group" aria-label={projectText("githubRepositories")}>
                   {github.repos === null && (
                     <div className="fvn">
                       <span className="t2-spin" />
                     </div>
                   )}
                   {github.repos !== null && shown.length === 0 && !fullName && (
-                    <div className="fvn">{owner ? `Aucun dépôt de @${owner}` : "Aucun dépôt"}</div>
+                    <div className="fvn">
+                      {owner ? projectText("noRepository", owner) : projectText("noRepository2")}
+                    </div>
                   )}
                   {shown.map((r) => {
                     const here = localFor(r.fullName, clones);
@@ -506,7 +522,9 @@ function Body({
                           </small>
                         </span>
                         {here && (
-                          <span className="npk">{here.projectId ? "Projet" : "Sur le PC"}</span>
+                          <span className="npk">
+                            {here.projectId ? tr("project") : projectText("pc")}
+                          </span>
                         )}
                         <span className="fvc">
                           <I n="check" s={14} />
@@ -519,7 +537,7 @@ function Body({
               {signedIn && github.status.account === "moonagentic" && !fullName && (
                 <div className="ins">
                   <a className="it" href={GITHUB_APP_ACCESS} target="_blank" rel="noreferrer">
-                    <span className="tx">Accès des organisations</span>
+                    <span className="tx">{projectText("organizationAccess")}</span>
                     <I n="ext" s={15} />
                   </a>
                 </div>
@@ -536,7 +554,7 @@ function Body({
 
       {chosen && (
         <div className="npx on">
-          {!roomy && <div className="gl2">Projet</div>}
+          {!roomy && <div className="gl2">{tr("project")}</div>}
           <div className="ins">
             {!isProject && !roomy && (
               <>
@@ -545,7 +563,7 @@ function Body({
                     <I n="folder" s={20} />
                   </span>
                   <input
-                    aria-label={gh && !already ? "Nom du dossier" : "Nom du projet"}
+                    aria-label={gh && !already ? projectText("folderName") : tr("projectName")}
                     autoComplete="off"
                     spellCheck={false}
                     placeholder={gh ? (already?.name ?? repoFolderName(repo)) : leaf(folder.trim())}
@@ -555,7 +573,7 @@ function Body({
                   />
                 </label>
                 <div className="sep" />
-                <div className="sw" role="radiogroup" aria-label="Couleur">
+                <div className="sw" role="radiogroup" aria-label={projectText("color")}>
                   {PROJECT_COLORS.map((c) => (
                     <button
                       key={c}
@@ -576,7 +594,7 @@ function Body({
             {gh && already && (
               <div className="it ro" role="status">
                 <span className="tx">
-                  {already.projectId ? "Déjà un projet" : "Déjà sur le PC"}
+                  {already.projectId ? projectText("alreadyProject") : projectText("alreadyPc")}
                 </span>
                 <span className="rt mcv">
                   <span className="mono" title={already.path}>
@@ -587,7 +605,7 @@ function Body({
             )}
             {gh && !already && !editing && (
               <button type="button" className="it" disabled={busy} onClick={() => setEditing(true)}>
-                <span className="tx">Emplacement</span>
+                <span className="tx">{projectText("location")}</span>
                 <span className="rt mcv">
                   <span className="mono" title={parent}>
                     {parent || "…"}
@@ -600,7 +618,7 @@ function Body({
               <label className="it ro npf">
                 <input
                   className="mono"
-                  aria-label="Cloner dans"
+                  aria-label={projectText("cloneInto")}
                   autoFocus
                   autoComplete="off"
                   spellCheck={false}
@@ -622,7 +640,7 @@ function Body({
       <div className={roomy ? "npft" : "mga"}>
         {roomy && (
           <button type="button" className="b2 soft press" disabled={busy} onClick={onCancel}>
-            Annuler
+            {tr("cancel")}
           </button>
         )}
         <button
@@ -631,7 +649,11 @@ function Body({
           disabled={busy || !ready}
         >
           {busy && <span className="t2-spin" />}
-          {busy && gh && !already ? "Clonage" : roomy ? `${action} le projet` : action}
+          {busy && gh && !already
+            ? projectText("cloning")
+            : roomy
+              ? projectText("project", action)
+              : action}
         </button>
       </div>
     </form>
@@ -652,7 +674,7 @@ export function NewProjectDialog({
   const [busy, setBusy] = useState(false);
   const close = () => !busy && onClose();
   return (
-    <Sheet open={open} onClose={close} title="Nouveau projet" modal={busy}>
+    <Sheet open={open} onClose={close} title={tr("newProject")} modal={busy}>
       {open && <Body onCreated={onCreated} onBusy={setBusy} onCancel={close} />}
     </Sheet>
   );
@@ -668,7 +690,11 @@ function SourceTabs(props: {
 }) {
   const s = props.small ? 14 : 16;
   return (
-    <div className={props.small ? "npt" : "seg"} role="radiogroup" aria-label="Source du projet">
+    <div
+      className={props.small ? "npt" : "seg"}
+      role="radiogroup"
+      aria-label={projectText("projectSource")}
+    >
       <button
         type="button"
         role="radio"
@@ -678,7 +704,7 @@ function SourceTabs(props: {
         onClick={() => props.onPick("local")}
       >
         <I n="folder" s={s} />
-        Sur le PC
+        {projectText("pc")}
       </button>
       <button
         type="button"

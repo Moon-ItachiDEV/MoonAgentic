@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { useLocale } from "../i18n/locale.ts";
 import { tr } from "../i18n/text.ts";
 import DOMPurify from "dompurify";
@@ -299,7 +300,7 @@ function showImage(
     if (!here.current || !img.isConnected) return;
     const note = document.createElement("span");
     note.className = "md-img-gone";
-    note.textContent = `Image indisponible : ${img.alt || refName(ref)}`;
+    note.textContent = appText("imageUnavailable", img.alt || refName(ref));
     (img.parentElement?.classList.contains("md-img-box") ? img.parentElement : img).replaceWith(
       note,
     );
@@ -394,7 +395,7 @@ function boxed(img: HTMLImageElement, ref: string) {
   keep.type = "button";
   keep.className = "md-img-keep";
   keep.dataset.keep = ref;
-  const label = canShareFiles() ? "Partager l'image" : "Télécharger l'image";
+  const label = canShareFiles() ? appText("shareImage") : appText("downloadImage");
   keep.setAttribute("aria-label", label);
   keep.title = label;
   keep.innerHTML = KEEP_ICON;
@@ -491,7 +492,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
       node.classList.add("md-img");
       node.setAttribute("tabindex", "0");
       node.setAttribute("role", "button");
-      node.setAttribute("aria-label", `Agrandir ${node.getAttribute("alt") || "l'image"}`);
+      node.setAttribute("aria-label", tr("enlarge", node.getAttribute("alt") || appText("image")));
     }
     return;
   }

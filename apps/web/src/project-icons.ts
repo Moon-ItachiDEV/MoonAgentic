@@ -1,3 +1,4 @@
+import { locale } from "./i18n/locale.ts";
 /**
  * The icons a project can wear, drawn at the stroke of the v2 sprite and tinted by the
  * project colour. A project keeps one as `i:<name>` in its icon.
@@ -477,6 +478,30 @@ export function projectIconName(icon: string | undefined): ProjectIconName | und
   return Object.hasOwn(PROJECT_ICONS, name) ? (name as ProjectIconName) : undefined;
 }
 
+/** The icons whose own name is not the English word for them. */
+const ENGLISH: Partial<Record<ProjectIconName, string>> = {
+  bulb: "Light bulb",
+  chartbar: "Bar chart",
+  chartline: "Line chart",
+  chartpie: "Pie chart",
+  cpu: "Chip",
+  dna: "DNA",
+  grad: "Studies",
+  moon: "Crescent",
+  moonstar: "Night",
+  thermo: "Thermometer",
+  thumbsup: "Thumbs up",
+  type: "Text",
+  user: "Person",
+  users: "Team",
+};
+
+/** How an icon is named: in English, its own name is nearly always the word already. */
+export function projectIconLabel(name: ProjectIconName): string {
+  if (locale().language === "fr") return PROJECT_ICONS[name][0];
+  return ENGLISH[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
+}
+
 /** Lower case and without accents, so « cle » finds « Clé ». */
 const plain = (text: string) =>
   text
@@ -485,12 +510,14 @@ const plain = (text: string) =>
     .toLowerCase()
     .trim();
 
-/** The icons whose French name or own name holds what is searched, in their order. */
+/** The icons whose French name, English name or own name holds what is searched, in their order. */
 export function findProjectIcons(query: string): ProjectIconName[] {
   const q = plain(query);
   const names = Object.keys(PROJECT_ICONS) as ProjectIconName[];
   if (!q) return names;
-  return names.filter((name) => plain(`${PROJECT_ICONS[name][0]} ${name}`).includes(q));
+  return names.filter((name) =>
+    plain(`${PROJECT_ICONS[name][0]} ${projectIconLabel(name)} ${name}`).includes(q),
+  );
 }
 
 /** These icons as symbols of the hidden sprite: `#pi-<name>`. */

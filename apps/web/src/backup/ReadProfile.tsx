@@ -1,3 +1,5 @@
+import { backupText, backupCount } from "../i18n/messages/backup.ts";
+import { tr } from "../i18n/text.ts";
 import type { Project } from "@moonagentic/protocol";
 import { useState } from "react";
 import { readTheme } from "../theme.ts";
@@ -28,31 +30,32 @@ export function ProfileText({
         : undefined;
   return (
     <section className="detail-card">
-      <h4>
-        Lecture seule · {count} {count === 1 ? "fil" : "fils"}
-      </h4>
+      <h4>{backupCount("readOnlyThreads", count, count)}</h4>
       <p>
         {library.version
-          ? `Format ${library.version} · empreintes SHA-256 vérifiées`
-          : "Ancien export · CRC uniquement. Lecture possible, import désactivé."}
+          ? backupText("formatSha256FingerprintsVerified", library.version)
+          : backupText("oldExportCrcOnlyCan")}
       </p>
       <p>
-        {library.version >= 2 ? "Groupes de projets inclus." : "Sans références de projets."}{" "}
-        {library.theme ? "Thème inclus." : "Sans réglages."} Les sessions d’agents, pièces jointes,
-        droits et clés ne sont pas restaurés.
+        {backupText(
+          "agentSessionsAttachmentsPermissionsKeys",
+          library.version >= 2
+            ? backupText("projectGroupsIncluded")
+            : backupText("noProjectReferences"),
+          library.theme ? backupText("themeIncluded") : backupText("noSettings"),
+        )}
       </p>
       <details>
-        <summary>Empreinte du fichier ZIP</summary>
+        <summary>{backupText("zipFileFingerprint")}</summary>
         <code style={{ overflowWrap: "anywhere" }}>{library.digest}</code>
       </details>
       {count > 1 && (
         <label>
-          Discussion sauvegardée
+          {backupText("savedConversation")}
           <select value={index} onChange={(e) => show(Number(e.target.value))}>
             {library.copies.map((c, i) => (
               <option value={i} key={i}>
-                Fil {i + 1}
-                {c.group ? " · Groupe " + c.group : ""}
+                {backupText("thread", i + 1, c.group ? backupText("group") + c.group : "")}
               </option>
             ))}
           </select>
@@ -60,13 +63,16 @@ export function ProfileText({
       )}
       {copy.group && (
         <strong>
-          Groupe {copy.group}
-          {current ? " · " + (reference ?? "projet indisponible") : ""}
+          {backupText(
+            "group2",
+            copy.group,
+            current ? " · " + (reference ?? backupText("projectUnavailable")) : "",
+          )}
         </strong>
       )}
       <pre
         tabIndex={0}
-        aria-label="Contenu en lecture seule"
+        aria-label={backupText("readOnlyContent")}
         style={{
           ...color,
           whiteSpace: "pre-wrap",
@@ -94,7 +100,7 @@ export function Passphrase({
 }) {
   return (
     <label>
-      Phrase de lecture{creating ? " · 12 caractères minimum" : ""}
+      {backupText("readingPassphrase", creating ? backupText("n12CharactersMinimum") : "")}
       <input
         type="password"
         autoComplete={creating ? "new-password" : "off"}
@@ -127,26 +133,22 @@ export function ImportPlan({
   if (!library.version) return null;
   return (
     <section className="detail-card">
-      <h4>Préparer un nouveau profil</h4>
-      <p>
-        Les références sont des repères locaux. Elles n’ajoutent aucun fil aux projets et
-        n’autorisent aucun accès. Tu peux conserver les groupes sans les relier.
-      </p>
+      <h4>{backupText("prepareNewProfile")}</h4>
+      <p>{backupText("referencesLocalBookmarksTheyAdd")}</p>
       {group !== undefined && (
         <>
           <label>
-            Groupe à relier
+            {backupText("groupLink")}
             <select value={group} disabled={busy} onChange={(e) => select(Number(e.target.value))}>
               {groups.map((g) => (
                 <option key={g} value={g}>
-                  Groupe {g}
-                  {links[g] ? " · relié" : ""}
+                  {backupText("group2", g, links[g] ? backupText("linked") : "")}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Référence sur ce poste
+            {backupText("referenceComputer")}
             <select
               value={links[group] ?? ""}
               disabled={busy}
@@ -155,7 +157,7 @@ export function ImportPlan({
                 setReviewed(false);
               }}
             >
-              <option value="">Aucune</option>
+              <option value="">{tr("noneFeminine")}</option>
               {projects
                 .filter((p) => !p.locked && !p.archived)
                 .map((p) => (
@@ -178,44 +180,47 @@ export function ImportPlan({
               setReviewed(false);
             }}
           />
-          Appliquer le thème{" "}
-          {library.theme === "dark" ? "sombre" : library.theme === "light" ? "clair" : "système"} à
-          la copie
+          {backupText(
+            "applyThemeCopy",
+            library.theme === "dark"
+              ? backupText("dark")
+              : library.theme === "light"
+                ? backupText("light")
+                : backupText("system"),
+          )}
         </label>
       )}
       <button className="b2 soft press" disabled={busy} onClick={() => setReviewed(true)}>
-        Simuler l’import
+        {backupText("simulateImport")}
       </button>
       {reviewed && (
         <>
           <div role="status">
             <strong>
-              Simulation · {result.count} {result.count === 1 ? "fil" : "fils"} à ajouter au profil
-              vierge
+              {backupCount("simulationThreadsAddEmptyProfile", result.count, result.count)}
             </strong>
             <p>
-              Groupes sans lien · {result.unbound}. Conflits de destination · {result.clashes}.
-              Projets indisponibles · {result.missing}.
+              {backupText(
+                "unlinkedGroupsDestinationConflictsUnavailable",
+                result.unbound,
+                result.clashes,
+                result.missing,
+              )}
             </p>
-            {!!result.clashes && <p>Choisis un projet distinct pour chaque groupe relié.</p>}
-            {result.themeConflict && (
-              <p>Le thème est différent. Le réglage actuel de l’application reste inchangé.</p>
-            )}
-            <p>Aucun original remplacé. Aucun appel à un agent.</p>
+            {!!result.clashes && <p>{backupText("chooseDifferentProjectEachLinked")}</p>}
+            {result.themeConflict && <p>{backupText("themeDifferentAppsCurrentSetting")}</p>}
+            <p>{backupText("noOriginalReplacedNoCall")}</p>
           </div>
           {result.ready && (
             <>
-              <p>
-                La copie reste chiffrée dans le stockage de ce navigateur jusqu’à sa suppression.
-                Conserve ta phrase de lecture. Elle ne peut pas être récupérée.
-              </p>
+              <p>{backupText("copyStaysEncryptedBrowsersStorage")}</p>
               <Passphrase phrase={phrase} set={set} creating />
               <button
                 className="b2 ink press"
                 disabled={busy || phrase.trim().length < 12}
                 onClick={() => submit({ library, links, useAppearance }, phrase)}
               >
-                Importer dans un profil vierge
+                {backupText("importIntoEmptyProfile")}
               </button>
             </>
           )}

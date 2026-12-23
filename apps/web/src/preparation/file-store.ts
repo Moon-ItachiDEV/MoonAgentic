@@ -1,4 +1,6 @@
 // An opt-in IndexedDB outbox. Opening the app can expire local bytes but never starts a transfer.
+import { preparationText } from "../i18n/messages/preparation.ts";
+import { tr } from "../i18n/text.ts";
 import { HAS_PENDING_KEY, MEDIA_DB as DB } from "../local-databases.ts";
 
 const STORE = "pending";
@@ -30,7 +32,7 @@ export interface PendingFile {
 }
 export async function hash(bytes: ArrayBuffer) {
   if (!globalThis.crypto?.subtle)
-    throw new Error("Cette file nécessite une connexion sécurisée ou localhost.");
+    throw new Error(preparationText("queueNeedsSecureConnectionLocalhost"));
   const output = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(output), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -43,7 +45,7 @@ function transaction<T>(change: (rows: PendingFile[], store: IDBObjectStore) => 
     const db = indexedDB.open(DB, 1);
     db.onupgradeneeded = () => db.result.createObjectStore(STORE, { keyPath: "key" });
     db.onerror = () => reject(db.error);
-    db.onblocked = () => reject(new Error("Stockage occupé dans une autre fenêtre."));
+    db.onblocked = () => reject(new Error(preparationText("storageUseAnotherWindow")));
     db.onsuccess = () => {
       const conn = db.result;
       let output: T;
@@ -51,7 +53,8 @@ function transaction<T>(change: (rows: PendingFile[], store: IDBObjectStore) => 
       try {
         const tx = conn.transaction(STORE, "readwrite");
         tx.oncomplete = () => resolve(output);
-        tx.onabort = () => reject(error ?? new Error("Stockage local indisponible ou plein."));
+        tx.onabort = () =>
+          reject(error ?? new Error(preparationText("localStorageUnavailableFull")));
         const store = tx.objectStore(STORE);
         const request = store.getAll();
         request.onsuccess = () => {
@@ -66,7 +69,7 @@ function transaction<T>(change: (rows: PendingFile[], store: IDBObjectStore) => 
               if (row.expires <= now && row.blob) {
                 delete row.blob;
                 row.digest = "";
-                row.name = "Pièce expirée";
+                row.name = preparationText("attachmentExpired");
                 store.put(row);
               }
               fresh.push(row);
@@ -104,11 +107,11 @@ export async function keepFile(
 ) {
   const digest = await hash(await blob.arrayBuffer());
   return transaction((rows, store) => {
-    if (signal.aborted) throw new DOMException("Annulé", "AbortError");
+    if (signal.aborted) throw new DOMException(tr("cancelled"), "AbortError");
     if (rows.some((row) => row.target === target && row.digest === digest))
-      throw new Error("Doublon détecté. Cette pièce est déjà dans la file.");
+      throw new Error(preparationText("duplicateFoundAttachmentAlreadyQueue"));
     if (used(rows) + blob.size > LOCAL_LIMIT || rows.filter((r) => r.blob).length >= 50)
-      throw new Error("File pleine. Libère des fichiers avant de continuer.");
+      throw new Error(preparationText("queueFullFreeUpSome"));
     const created = Date.now();
     const row: PendingFile = { target, key, name, blob, created, expires: created + TTL, digest };
     store.add(row);

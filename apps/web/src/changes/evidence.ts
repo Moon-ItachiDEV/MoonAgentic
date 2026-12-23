@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { tr } from "../i18n/text.ts";
 import { changesText } from "../i18n/messages/changes.ts";
 interface Result {
@@ -125,12 +126,12 @@ export const example = (revision: string) =>
       coverage: [{ file: "src/calcul.ts", line: 4, hits: 0 }],
       tests: [
         {
-          name: "Total",
+          name: appText("total"),
           file: "test/calcul.test.ts",
           source: "src/calcul.ts",
           lines: [4],
           status: "failed",
-          message: "Attendu 3, reçu 2",
+          message: appText("expected3Got2"),
         },
       ],
     },

@@ -1,3 +1,4 @@
+import { settingsText } from "./i18n/messages/settings.ts";
 import type { Item, Mascot } from "@moonagentic/protocol";
 import { activityGlyph, TEST_CMD } from "./activity.ts";
 
@@ -35,16 +36,32 @@ export function mascotExpression(item: Item | undefined): MascotExpression {
 }
 
 export const MASCOT_SHAPE_NAMES: Record<Mascot["shape"], string> = {
-  crescent: "Croissant",
-  full: "Pleine lune",
-  orb: "Orbe",
+  get crescent() {
+    return settingsText("crescent");
+  },
+  get full() {
+    return settingsText("fullMoon");
+  },
+  get orb() {
+    return settingsText("orb");
+  },
 };
 
 export const MASCOT_COLOR_NAMES: Record<Mascot["color"], string> = {
   ice: "Glacier",
-  violet: "Améthyste",
-  pink: "Rosée",
-  mint: "Menthe",
-  amber: "Ambre",
-  silver: "Argent",
+  get violet() {
+    return settingsText("amethyst");
+  },
+  get pink() {
+    return settingsText("dew");
+  },
+  get mint() {
+    return settingsText("mint");
+  },
+  get amber() {
+    return settingsText("amber");
+  },
+  get silver() {
+    return settingsText("silver");
+  },
 };

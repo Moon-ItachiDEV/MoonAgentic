@@ -1,3 +1,5 @@
+import { reviewCount, reviewText } from "../i18n/messages/review.ts";
+import { tr } from "../i18n/text.ts";
 import {
   REVIEW_JUDGE,
   REVIEW_SLOTS,
@@ -142,7 +144,7 @@ export function ReviewDialog({
   };
 
   const modelName = (pick: AgentChoice | undefined) => {
-    if (!pick) return "Personne";
+    if (!pick) return reviewText("nobody");
     const agent = agents.find((a) => a.id === pick.agentId);
     return modelNameOf(agent?.models, pick.model) ?? agent?.name ?? pick.agentId;
   };
@@ -169,7 +171,7 @@ export function ReviewDialog({
     <Sheet
       open={open}
       onClose={() => !busy && onClose()}
-      title="Relire une PR"
+      title={reviewText("reviewPr2")}
       tall
       className="rvsh"
     >
@@ -191,13 +193,13 @@ export function ReviewDialog({
             required
             value={pr}
             inputMode="url"
-            placeholder="Numéro ou adresse"
-            aria-label="Numéro ou adresse de la PR"
+            placeholder={reviewText("numberAddress")}
+            aria-label={reviewText("prNumberAddress")}
             onChange={(e) => setPr(e.target.value.trim())}
           />
         </label>
         {known.length > 0 && (
-          <div className="rvsg" role="radiogroup" aria-label="Pull requests ouvertes">
+          <div className="rvsg" role="radiogroup" aria-label={reviewText("openPullRequests")}>
             {known.map((t) => {
               const on = number === String(t.pr!.number);
               return (
@@ -211,14 +213,14 @@ export function ReviewDialog({
                 >
                   <span className="mono n">#{t.pr!.number}</span>
                   <span className="t">{t.title}</span>
-                  <span className="d">{t.pr!.state === "draft" ? "Brouillon" : ""}</span>
+                  <span className="d">{t.pr!.state === "draft" ? tr("draft") : ""}</span>
                   <i className="rd">{on && <I n="check" s={12} />}</i>
                 </button>
               );
             })}
           </div>
         )}
-        <div className="rvsl">Relecteurs</div>
+        <div className="rvsl">{reviewText("reviewers")}</div>
         <div className="rvsg">
           {REVIEW_SLOTS.map((slot, i) =>
             row(
@@ -233,11 +235,11 @@ export function ReviewDialog({
                 ? (agents.find((a) => a.id === reviewers[i]!.agentId)?.name ?? slot.label)
                 : slot.label,
               <ModelPill
-                label={`Relecteur ${slot.label}`}
+                label={reviewText("reviewer", slot.label)}
                 agents={agents}
                 favorites={favorites}
                 value={reviewers[i]}
-                none="Personne"
+                none={reviewText("nobody")}
                 onChange={(m) =>
                   setChoices((c) => {
                     const next = [...c];
@@ -251,19 +253,19 @@ export function ReviewDialog({
         </div>
         {picked.length > 1 && (
           <>
-            <div className="rvsl">Arbitre</div>
+            <div className="rvsl">{reviewText("judge")}</div>
             <div className="rvsg">
               {row(
                 "judge",
                 <Masc job="arb" state={judge ? "repos" : "file"} />,
                 judge,
-                "Tranche les désaccords",
+                reviewText("decidesDisagreements"),
                 <ModelPill
-                  label="Arbitre"
+                  label={reviewText("judge")}
                   agents={agents}
                   favorites={favorites}
                   value={judge}
-                  none="Personne"
+                  none={reviewText("nobody")}
                   onChange={(m) => setJudgeChoice(m ?? null)}
                 />,
               )}
@@ -273,22 +275,22 @@ export function ReviewDialog({
         <div className="rvsg">
           <div className="rvsr">
             <span className="tx">
-              <b>Accès supervisé</b>
-              <small>Chaque commande des relecteurs attend ton accord</small>
+              <b>{reviewText("supervisedAccess")}</b>
+              <small>{reviewText("eachCommandReviewersWaitsApproval")}</small>
             </span>
             <button
               type="button"
               className="tog"
               role="switch"
               aria-checked={supervised}
-              aria-label="Accès supervisé : chaque commande des relecteurs attend ton accord"
+              aria-label={reviewText("supervisedAccessEachCommandReviewers")}
               onClick={() => setSupervised(!supervised)}
             />
           </div>
         </div>
         {noGit && project && (
           <p className="pcw t-err" role="alert">
-            « {project.name} » n'est pas un dépôt git relié à GitHub
+            {reviewText("notGitRepositoryLinkedGithub", project.name)}
           </p>
         )}
         {error && (
@@ -298,11 +300,11 @@ export function ReviewDialog({
         )}
         <div className="rvsf">
           <span>
-            {picked.length} {picked.length > 1 ? "relecteurs" : "relecteur"}
-            {withJudge && " · 1 arbitre"}
+            {reviewCount("reviewersPicked", picked.length, picked.length)}
+            {withJudge && reviewText("n1Judge")}
           </span>
           <button className="rv2go press" disabled={!ready || busy}>
-            {busy ? "Lancement…" : "Lancer la revue"}
+            {busy ? reviewText("starting2") : reviewText("startReview")}
           </button>
         </div>
       </form>

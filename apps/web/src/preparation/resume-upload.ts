@@ -1,3 +1,4 @@
+import { preparationText } from "../i18n/messages/preparation.ts";
 import { UPLOAD_CHUNK, type UploadProgress, type ImageRef } from "@moonagentic/protocol";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
@@ -10,7 +11,7 @@ function headers(row: PendingFile) {
 export async function removeUpload(row: PendingFile) {
   const res = await fetch(address, { method: "DELETE", headers: headers(row) });
   if (!res.ok && res.status !== 410)
-    throw new Error("Hôte injoignable. La pièce distante expirera automatiquement.");
+    throw new Error(preparationText("hostUnreachableRemoteAttachmentWill"));
 }
 
 /** Only an explicit user action calls this. Ask for the committed length even when a prior
@@ -22,11 +23,11 @@ export async function resumeUpload(
 ): Promise<ImageRef> {
   const { blob } = row;
   const token = connection.getToken();
-  if (!blob || row.expires <= Date.now()) throw new Error("Pièce expirée.");
+  if (!blob || row.expires <= Date.now()) throw new Error(preparationText("attachmentExpired2"));
   const active = () => {
     if (signal.aborted || appLock.locked() || !token || connection.getToken() !== token)
-      throw new Error("Transfert suspendu.");
-    if (row.expires <= Date.now()) throw new Error("Pièce expirée.");
+      throw new Error(preparationText("transferPaused"));
+    if (row.expires <= Date.now()) throw new Error(preparationText("attachmentExpired2"));
   };
   const request = async (offset?: number): Promise<UploadProgress> => {
     active();
@@ -48,15 +49,15 @@ export async function resumeUpload(
       ...(offset !== undefined ? { body: blob.slice(offset, offset + UPLOAD_CHUNK) } : {}),
     });
     if (res.status === 404 || res.status === 405)
-      throw new Error("Reprise indisponible sur cette version de l’hôte.");
+      throw new Error(preparationText("versionHostCantResumeTransfers"));
     let body: UploadProgress & { message?: string };
     try {
       body = (await res.json()) as UploadProgress & { message?: string };
     } catch {
-      throw new Error(`Le serveur a renvoyé une réponse inattendue (${res.status}).`);
+      throw new Error(preparationText("serverReturnedUnexpectedAnswer", res.status));
     }
     active();
-    if (!res.ok) throw new Error(body.message ?? "Transfert interrompu.");
+    if (!res.ok) throw new Error(body.message ?? preparationText("transferInterrupted"));
     if (
       !Number.isSafeInteger(body.offset) ||
       body.offset < 0 ||
@@ -64,7 +65,7 @@ export async function resumeUpload(
       (body.offset > 0 && body.digest !== row.digest) ||
       (offset !== undefined && body.offset <= offset && !body.image)
     ) {
-      throw new Error("Position non confirmée. Réessaie depuis la file.");
+      throw new Error(preparationText("positionNotConfirmedTryAgain"));
     }
     progress(body.offset);
     return body;
@@ -72,6 +73,6 @@ export async function resumeUpload(
   let state = await request();
   while (!state.image) state = await request(state.offset);
   if (state.image.size !== blob.size || state.offset !== blob.size || state.digest !== row.digest)
-    throw new Error("Réception incomplète.");
+    throw new Error(preparationText("incompleteReception"));
   return state.image;
 }

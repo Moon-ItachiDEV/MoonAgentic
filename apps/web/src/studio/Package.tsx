@@ -1,3 +1,5 @@
+import { studioText } from "../i18n/messages/studio.ts";
+import { tr } from "../i18n/text.ts";
 import { useState } from "react";
 import { downloadZip, zipParts } from "../data-export.ts";
 import type { Board } from "./board.ts";
@@ -24,7 +26,7 @@ export function PackageBuilder({ board }: { board: Board }) {
     try {
       await work();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Erreur de préparation.");
+      setError(e instanceof Error ? e.message : studioText("preparationError"));
     } finally {
       setWorking(false);
     }
@@ -46,10 +48,7 @@ export function PackageBuilder({ board }: { board: Board }) {
   }
   return (
     <>
-      <p>
-        Un dossier local autonome, sans HTML d’origine, chemin du poste ni journal de vote. Les noms
-        publics sont facultatifs. Vérifie les informations visibles dans les images.
-      </p>
+      <p>{studioText("standaloneLocalFolderWithoutOriginal")}</p>
       {board.frames.map((f) => (
         <article key={f.id} className="detail-card">
           <label className="check-line">
@@ -64,12 +63,12 @@ export function PackageBuilder({ board }: { board: Board }) {
           {chosen.has(f.id) && (
             <>
               <label>
-                Titre public
+                {studioText("publicTitle")}
                 <input
                   disabled={working}
                   value={titles.get(f.id) ?? ""}
                   maxLength={140}
-                  placeholder="Vue numérotée"
+                  placeholder={studioText("numberedView")}
                   onChange={(e) => {
                     setBuilt(undefined);
                     rename(new Map(titles).set(f.id, e.target.value));
@@ -86,7 +85,7 @@ export function PackageBuilder({ board }: { board: Board }) {
                       disabled={working}
                       onChange={(e) => choose(p.id, e.target.checked)}
                     />
-                    Remarque · {p.note}
+                    {studioText("comment2", p.note)}
                   </label>
                 ))}
               {board.trials
@@ -99,7 +98,7 @@ export function PackageBuilder({ board }: { board: Board }) {
                       disabled={working}
                       onChange={(e) => choose(t.id, e.target.checked)}
                     />
-                    Décision · {t.decision!.note}
+                    {studioText("decision", t.decision!.note)}
                   </label>
                 ))}
             </>
@@ -107,7 +106,7 @@ export function PackageBuilder({ board }: { board: Board }) {
         </article>
       ))}
       <label>
-        Ajouter une pièce locale (image ou texte simple)
+        {studioText("addLocalAttachmentImagePlain")}
         <input
           type="file"
           accept=".txt,image/png,image/jpeg,image/webp"
@@ -120,7 +119,7 @@ export function PackageBuilder({ board }: { board: Board }) {
               let item: Extra;
               if (file.name.toLowerCase().endsWith(".txt") && file.size <= 100000) {
                 const text = await file.text();
-                if (text.includes("\u0000")) throw Error("Fichier texte illisible.");
+                if (text.includes("\u0000")) throw Error(studioText("textFileCantRead"));
                 item = { kind: "text", text };
               } else item = { kind: "png", png: (await renderImage(file)).png };
               setExtras([...extras, item]);
@@ -138,35 +137,36 @@ export function PackageBuilder({ board }: { board: Board }) {
             setExtras(extras.filter((_, k) => k !== i));
           }}
         >
-          Retirer la pièce {i + 1} · {item.kind === "png" ? "image" : "texte"}
+          {studioText(
+            "removeAttachment",
+            i + 1,
+            item.kind === "png" ? "image" : studioText("text"),
+          )}
         </button>
       ))}
-      <small>
-        Les pièces sont renommées. Les images sont réencodées. Le masquage de chemins, liens ou
-        secrets dans les textes est indicatif.
-      </small>
+      <small>{studioText("attachmentsRenamedImagesReEncoded")}</small>
       <button
         className="b2 soft press"
         disabled={working || !board.frames.some((f) => chosen.has(f.id))}
         onClick={() => run(build)}
       >
-        {working ? "Préparation…" : "Prévisualiser le dossier"}
+        {working ? tr("preparing") : studioText("previewFolder")}
       </button>
       {error && <p role="alert">{error}</p>}
       {built && (
         <>
           <iframe
             sandbox=""
-            title="Dossier hors ligne"
+            title={studioText("offlineFolder")}
             className="studio-preview"
             srcDoc={built.html}
             referrerPolicy="no-referrer"
           />
           <details>
-            <summary>Contenu exact · {built.files.length} fichiers</summary>
+            <summary>{studioText("exactContentsFiles", built.files.length)}</summary>
             {built.files.map((file) => (
               <p key={file.path}>
-                {file.path} · {file.data.length} octets
+                {studioText("bytes", file.path, file.data.length)}
                 <br />
                 <small>{built.digests.find((h) => h.path === file.path)?.sha256}</small>
               </p>
@@ -176,9 +176,9 @@ export function PackageBuilder({ board }: { board: Board }) {
             className="b2 ink press"
             onClick={() => downloadZip("presentation.zip", zipParts(built.files))}
           >
-            Télécharger le ZIP vérifié à l’écran
+            {studioText("downloadZipCheckedScreen")}
           </button>
-          <small>Décompresse le dossier puis ouvre index.html, même sans connexion.</small>
+          <small>{studioText("unzipFolderThenOpenIndex")}</small>
         </>
       )}
     </>

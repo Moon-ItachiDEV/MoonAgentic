@@ -1,5 +1,7 @@
 // The sheet that asks for the /lock code: six digits typed on the keyboard, or on the pad
 // shown on touch screens. The server checks it; nothing of it is kept on this device.
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
 import { type Asked, type LockAsk, fullPin, lockSheet } from "../lock.ts";
@@ -12,9 +14,15 @@ const firstStep = (ask: LockAsk): Step =>
   ask.kind === "unlock" ? "code" : ask.kind === "change" ? "current" : "new";
 
 const TITLES: Record<Step, string> = {
-  current: "Saisis ton code actuel",
-  new: "Choisis ton code",
-  confirm: "Confirme ton code",
+  get current() {
+    return settingsText("enterCurrentCode");
+  },
+  get new() {
+    return settingsText("chooseCode");
+  },
+  get confirm() {
+    return settingsText("confirmCode");
+  },
   code: "",
 };
 
@@ -39,14 +47,14 @@ export function LockSheet() {
 function ComputerOnlySheet({ seq }: { seq: number }) {
   const close = () => lockSheet.close(seq);
   return (
-    <Layer open onClose={close} label="À faire depuis l'ordinateur">
-      <div className="cfw" role="alertdialog" aria-label="À faire depuis l'ordinateur">
+    <Layer open onClose={close} label={settingsText("doneComputer")}>
+      <div className="cfw" role="alertdialog" aria-label={settingsText("doneComputer")}>
         <div className="grab" />
-        <h3>À faire depuis l'ordinateur</h3>
-        <span className="ppill">Le code se crée et se change sur l'ordinateur</span>
+        <h3>{settingsText("doneComputer")}</h3>
+        <span className="ppill">{settingsText("codeCreatedChangedComputer")}</span>
         <div className="cfa">
           <button type="button" className="b2 soft press" autoFocus onClick={close}>
-            Fermer
+            {tr("close")}
           </button>
         </div>
       </div>
@@ -88,12 +96,12 @@ function Sheet({ asked }: { asked: Asked }) {
 
   const hint =
     step === "confirm"
-      ? "Saisis-le une seconde fois"
+      ? settingsText("enterSecondTime")
       : step === "new"
-        ? "Six chiffres, que toi seul connais"
-        : "Saisis ton code à 6 chiffres";
+        ? settingsText("sixDigitsOnlyKnow")
+        : settingsText("enter6DigitCode");
   const title =
-    step === "code" && ask.kind === "unlock" ? `${ask.name} est verrouillé` : TITLES[step];
+    step === "code" && ask.kind === "unlock" ? settingsText("locked", ask.name) : TITLES[step];
   const close = () => lockSheet.close(asked.seq);
 
   /** Wrong: says why, then lets it be typed again from `back`. */
@@ -147,7 +155,7 @@ function Sheet({ asked }: { asked: Asked }) {
     setState("busy");
     if (step === "confirm") {
       if (pin !== kept.current.first) {
-        refuse("Les deux codes sont différents", "new");
+        refuse(settingsText("twoCodesDifferent"), "new");
         return;
       }
       const current = kept.current.current;
@@ -159,7 +167,7 @@ function Sheet({ asked }: { asked: Asked }) {
           ...(current ? { current } : {}),
         })
         .then(
-          () => accept("Code enregistré", ask.kind === "set" ? ask.after : undefined),
+          () => accept(settingsText("codeSaved"), ask.kind === "set" ? ask.after : undefined),
           (e: unknown) => refuse(reason(e), ask.kind === "change" ? "current" : "new"),
         );
       return;
@@ -168,7 +176,7 @@ function Sheet({ asked }: { asked: Asked }) {
     connection
       .request({ type: "lock.unlock", requestId: newId(), projectId: ask.projectId, pin })
       .then(
-        () => accept("Déverrouillé", ask.after),
+        () => accept(settingsText("unlocked"), ask.after),
         (e: unknown) => refuse(reason(e), "code"),
       );
   };

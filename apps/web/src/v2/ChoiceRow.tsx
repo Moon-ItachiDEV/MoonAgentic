@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { useRef, useState } from "react";
 import { Dropdown } from "./Dropdown.tsx";
 import { I } from "./I.tsx";
@@ -47,7 +48,7 @@ export function ChoiceRow(props: {
           type="button"
           className={`pfsel press${pill.muted ? " dim" : ""}`}
           aria-haspopup="dialog"
-          aria-label={`${props.label ?? props.title} : ${props.shown}`}
+          aria-label={tr("labelled", props.label ?? props.title, props.shown)}
           onClick={() => setOpen(true)}
         >
           <span className="pfv" title={props.shown}>
@@ -61,7 +62,7 @@ export function ChoiceRow(props: {
           type="button"
           className="it"
           aria-haspopup="dialog"
-          aria-label={`${props.label ?? props.title} : ${props.shown}`}
+          aria-label={tr("labelled", props.label ?? props.title, props.shown)}
           onClick={() => setOpen(true)}
         >
           <span className="tx">

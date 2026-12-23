@@ -1,3 +1,5 @@
+import { backupText } from "../i18n/messages/backup.ts";
+import { tr } from "../i18n/text.ts";
 import { stamp } from "../i18n/locale.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
@@ -70,7 +72,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     mounted.current = true;
     void refresh().catch(() => {
-      if (mounted.current) warn("Impossible d’afficher les copies de cet appareil.");
+      if (mounted.current) warn(backupText("copiesDeviceCantShown"));
     });
     return () => {
       mounted.current = false;
@@ -94,8 +96,8 @@ export function Backups({ onClose }: { onClose: () => void }) {
       await action(ctl.signal);
     } catch (e) {
       if (mounted.current) {
-        if (ctl.signal.aborted) inform("Opération annulée. Les originaux sont intacts.");
-        else warn(e instanceof Error ? e.message : "Stockage indisponible.");
+        if (ctl.signal.aborted) inform(backupText("operationCancelledOriginalsUntouched"));
+        else warn(e instanceof Error ? e.message : backupText("storageUnavailable"));
       }
     } finally {
       active.current = undefined;
@@ -103,19 +105,19 @@ export function Backups({ onClose }: { onClose: () => void }) {
     }
   };
   const prepare = () =>
-    task("Préparation…", async (signal) => {
+    task(tr("preparing"), async (signal) => {
       const parts = await collect(
         () => signal.aborted || !accessible(),
-        (done, total) => report(`Préparation · ${done} / ${total}`),
+        (done, total) => report(backupText("preparing", done, total)),
       );
       signal.throwIfAborted();
       const decoder = new TextDecoder();
       const items = JSON.parse(decoder.decode(parts.at(-1)!.data)) as { id: string }[];
-      if (!items.length) throw Error("Aucun fil disponible.");
+      if (!items.length) throw Error(backupText("noThreadAvailable"));
       const data = numbered(
         items.map(({ id }, i) => {
           const thread = connection.getState().threads.find((t) => t.id === id);
-          if (!thread) throw Error("Un fil n’est plus disponible.");
+          if (!thread) throw Error(backupText("threadNoLongerAvailable"));
           return { projectId: thread.projectId, text: decoder.decode(parts[i]!.data) };
         }),
         connection.getToken(),
@@ -129,7 +131,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
     });
   const download = (r: Release, texts: string[]) => {
     setReview(undefined);
-    void task("Calcul des empreintes…", async (signal) => {
+    void task(backupText("computingFingerprints"), async (signal) => {
       const { bytes, digest } = await makeBackup(
         texts.map((text, i) => ({ text, group: r.groups[i] })),
         r.version,
@@ -138,22 +140,23 @@ export function Backups({ onClose }: { onClose: () => void }) {
         connection.getToken(),
       );
       signal.throwIfAborted();
-      if (!accessible(r.ids))
-        throw Error("Un projet est verrouillé ou un fil n’est plus accessible.");
+      if (!accessible(r.ids)) throw Error(backupText("projectLockedThreadNoLonger"));
       downloadZip("sauvegarde-v" + r.version + "-" + archiveName(), bytes);
-      inform(
-        "Conserve cette empreinte SHA-256 séparément du ZIP pour vérifier sa provenance. " + digest,
-      );
+      inform(backupText("keepSha256FingerprintSeparately") + digest);
     });
   };
   const checkFile = async (signal: AbortSignal, hash: string) => {
-    if (!file || file.size > MAX_ARCHIVE)
-      throw Error("Choisis un ZIP MoonAgentic de 64 Mio maximum.");
+    if (!file || file.size > MAX_ARCHIVE) throw Error(backupText("chooseMoonagenticZip64Mib"));
     const bytes = new Uint8Array(await file.arrayBuffer());
-    return inspectBackup(bytes, signal, (n, total) => report(`Contrôle · ${n} / ${total}`), hash);
+    return inspectBackup(
+      bytes,
+      signal,
+      (n, total) => report(backupText("checking", n, total)),
+      hash,
+    );
   };
   const submit = (plan: Profile, secret: string) =>
-    void task("Nouvelle vérification…", async (signal) => {
+    void task(backupText("checkingAgain"), async (signal) => {
       const checked = await checkFile(signal, plan.library.digest);
       const ready = () =>
         accessible() &&
@@ -164,9 +167,9 @@ export function Backups({ onClose }: { onClose: () => void }) {
           plan.useAppearance,
           readTheme(),
         ).ready;
-      if (!ready()) throw Error("Une référence n’est plus disponible. Vérifie la simulation.");
+      if (!ready()) throw Error(backupText("referenceNoLongerAvailableCheck"));
       signal.throwIfAborted();
-      report("Chiffrement du profil…");
+      report(backupText("encryptingProfile"));
       const current = { ...plan, library: checked };
       const entry = await commitProfile(current, secret, signal, ready);
       if (!mounted.current) return;
@@ -176,7 +179,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
       load(undefined);
       pick(undefined);
       compare("");
-      inform("Copie importée dans un profil distinct. Aucun original remplacé.");
+      inform(backupText("copyImportedIntoSeparateProfile"));
     });
   const reset = () => {
     read(undefined);
@@ -192,10 +195,10 @@ export function Backups({ onClose }: { onClose: () => void }) {
   if (review)
     return (
       <ShareCheck
-        title="Relire la sauvegarde"
+        title={backupText("reviewBackup")}
         source={review.source}
-        dest="ZIP local non chiffré. Fichiers numérotés et indices sensibles masqués automatiquement. Vérifie chaque copie. Les éléments sensibles détectés seront aussi masqués à la création."
-        label="Créer le ZIP vérifiable"
+        dest={backupText("localZipNotEncryptedFiles")}
+        label={backupText("createVerifiableZip")}
         onClose={() => setReview(undefined)}
         onConfirm={(texts) => download(review, texts)}
       />
@@ -208,7 +211,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
         active.current?.abort();
         onClose();
       }}
-      title="Sauvegardes"
+      title={backupText("backups")}
     >
       <div className="detail-page" style={{ overflowWrap: "anywhere" }}>
         {notice && <p role="status">{notice}</p>}
@@ -217,29 +220,25 @@ export function Backups({ onClose }: { onClose: () => void }) {
           <section className="detail-card">
             <div role="status">{progress}</div>
             <button className="b2 soft press" onClick={() => active.current?.abort()}>
-              Annuler l’opération
+              {backupText("cancelOperation")}
             </button>
           </section>
         )}
         {!profile && !library && (
           <>
             <section className="detail-card">
-              <h4>Créer une archive</h4>
-              <p>
-                Les fils accessibles sont copiés en Markdown. Les noms des projets, chemins de
-                travail et identifiants sont exclus de l’index. Le texte peut contenir des
-                informations privées.
-              </p>
+              <h4>{backupText("createArchive")}</h4>
+              <p>{backupText("accessibleThreadsCopiedMarkdownProject")}</p>
               <label>
-                Contenu de la sauvegarde
+                {backupText("backupContents")}
                 <select
                   disabled={busy}
                   value={version}
                   onChange={(e) => choose(Number(e.target.value) as Edition)}
                 >
-                  <option value="1">V1 · Discussions seules</option>
-                  <option value="2">V2 · Discussions et groupes de projets anonymes</option>
-                  <option value="3">V3 · Discussions, groupes et thème</option>
+                  <option value="1">{backupText("v1ConversationsOnly")}</option>
+                  <option value="2">{backupText("v2ConversationsAnonymousProjectGroups")}</option>
+                  <option value="3">{backupText("v3ConversationsGroupsTheme")}</option>
                 </select>
               </label>
               <button
@@ -247,17 +246,14 @@ export function Backups({ onClose }: { onClose: () => void }) {
                 disabled={busy || !state.threads.length}
                 onClick={() => void prepare()}
               >
-                Préparer la sauvegarde
+                {backupText("prepareBackup")}
               </button>
             </section>
             <section className="detail-card">
-              <h4>Vérifier et restaurer</h4>
-              <p>
-                Choisis un ZIP de MoonAgentic non recompressé. Limite de 64 Mio et 2 000 fils. Sans
-                empreinte de référence, le contrôle interne seul ne garantit pas la provenance.
-              </p>
+              <h4>{backupText("verifyRestore")}</h4>
+              <p>{backupText("chooseMoonagenticZipHasNot")}</p>
               <label>
-                ZIP à vérifier
+                {backupText("zipVerify")}
                 <input
                   type="file"
                   accept=".zip,application/zip"
@@ -270,7 +266,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
                 />
               </label>
               <label>
-                Empreinte SHA-256 de référence (facultative)
+                {backupText("referenceSha256FingerprintOptional")}
                 <input
                   type="text"
                   disabled={busy}
@@ -285,21 +281,21 @@ export function Backups({ onClose }: { onClose: () => void }) {
                 className="b2 ink press"
                 disabled={!file || busy}
                 onClick={() =>
-                  void task("Lecture de l’inventaire…", async (signal) => {
+                  void task(backupText("readingInventory"), async (signal) => {
                     const restored = await checkFile(signal, expected);
                     signal.throwIfAborted();
                     load(restored);
                   })
                 }
               >
-                Vérifier et ouvrir en lecture seule
+                {backupText("verifyOpenReadOnly")}
               </button>
             </section>
             {rows.length > 0 && (
               <section className="detail-card">
-                <h4>Profils de lecture sur cet appareil</h4>
+                <h4>{backupText("readingProfilesDevice")}</h4>
                 <label>
-                  Profil chiffré
+                  {backupText("encryptedProfile")}
                   <select
                     value={id}
                     disabled={busy}
@@ -322,7 +318,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
                     className="b2 soft press"
                     disabled={busy || !phrase}
                     onClick={() =>
-                      void task("Ouverture…", async (signal) => {
+                      void task(backupText("opening"), async (signal) => {
                         const found = await openProfile(id, phrase);
                         signal.throwIfAborted();
                         set("");
@@ -330,11 +326,11 @@ export function Backups({ onClose }: { onClose: () => void }) {
                       })
                     }
                   >
-                    Lire le profil
+                    {backupText("readProfile")}
                   </button>
                   {!deleting ? (
                     <button className="b2 soft press" disabled={busy} onClick={() => confirm(true)}>
-                      Supprimer le profil
+                      {backupText("deleteProfile")}
                     </button>
                   ) : (
                     <>
@@ -343,21 +339,21 @@ export function Backups({ onClose }: { onClose: () => void }) {
                         disabled={busy}
                         onClick={() => confirm(false)}
                       >
-                        Garder le profil
+                        {backupText("keepProfile")}
                       </button>
                       <button
                         className="b2 ink press"
                         disabled={busy}
                         onClick={() => {
-                          void task("Suppression…", async (signal) => {
+                          void task(backupText("deleting"), async (signal) => {
                             await removeProfile(id, signal);
                             set("");
                             await refresh();
-                            inform("Profil local supprimé.");
+                            inform(backupText("localProfileDeleted"));
                           });
                         }}
                       >
-                        Confirmer la suppression locale
+                        {backupText("confirmLocalDeletion")}
                       </button>
                     </>
                   )}
@@ -377,7 +373,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
         )}
         {(profile || library) && (
           <button className="b2 soft press" disabled={busy} onClick={reset}>
-            {profile ? "Fermer le profil" : "Annuler la restauration"}
+            {profile ? backupText("closeProfile") : backupText("cancelRestore")}
           </button>
         )}
       </div>

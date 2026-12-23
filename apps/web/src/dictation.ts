@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 /** Dictation: the browser's own speech recognition, with the microphone's real level. */
 
 /** The part of the Web Speech API the composer uses; not in TypeScript's DOM types yet. */
@@ -86,10 +87,18 @@ export function readResults(results: RecognitionEvent["results"]): Heard {
 }
 
 const ERRORS: Record<string, string> = {
-  "not-allowed": "Le micro est refusé. Autorise-le pour cette page dans ton navigateur.",
-  "service-not-allowed": "Le micro est refusé. Autorise-le pour cette page dans ton navigateur.",
-  "audio-capture": "Aucun micro trouvé.",
-  network: "La dictée a besoin d'internet : le navigateur fait la transcription en ligne.",
+  get "not-allowed"() {
+    return appText("microphoneBlockedAllowPageBrowser");
+  },
+  get "service-not-allowed"() {
+    return appText("microphoneBlockedAllowPageBrowser");
+  },
+  get "audio-capture"() {
+    return appText("noMicrophoneFound");
+  },
+  get network() {
+    return appText("dictationNeedsInternetBrowserTranscribes");
+  },
 };
 
 export interface Dictation {
@@ -161,7 +170,7 @@ export function startDictation(handlers: {
   };
   recognition.onerror = (event) => {
     if (event.error === "aborted" || event.error === "no-speech") return;
-    error = ERRORS[event.error] ?? `La dictée s'est arrêtée (${event.error}).`;
+    error = ERRORS[event.error] ?? appText("dictationStopped", event.error);
   };
   recognition.onend = finish;
   try {

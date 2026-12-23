@@ -1,13 +1,21 @@
 // What « /log » shows in the chat: the conversation's own facts and what the server wrote
 // about it, as a Markdown text that reads as it is and pastes as it is to an agent.
+import { appText } from "./i18n/messages/app.ts";
+import { tr } from "./i18n/text.ts";
 import type { AgentInfo, Project, ServerJournal, Thread } from "@moonagentic/protocol";
 import { effortOf } from "./effort.ts";
 import { modelNameOf } from "./model-label.ts";
 
 const ACCESS: Record<Thread["permissionMode"], string> = {
-  supervised: "Demande d'abord",
-  edits: "Éditions auto",
-  full: "Accès complet",
+  get supervised() {
+    return tr("askFirst");
+  },
+  get edits() {
+    return tr("autoEdits");
+  },
+  get full() {
+    return tr("fullAccess");
+  },
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -69,7 +77,7 @@ export function logMarkdown(options: {
 }): string {
   const { journal, thread: t, threads, agents } = options;
   const lines = [
-    "# Journal MoonAgentic",
+    appText("logTitle"),
     "",
     [journal.version && `v${journal.version}`, stamp(journal.generatedAt)]
       .filter(Boolean)
@@ -82,37 +90,37 @@ export function logMarkdown(options: {
     const by = t.openedBy ? threads.find((x) => x.id === t.openedBy) : undefined;
     const parent = t.parentId ? threads.find((x) => x.id === t.parentId) : undefined;
     lines.push(
-      t.kind === "coordinator" ? "## Coordinateur" : "## Ce fil",
+      t.kind === "coordinator" ? appText("logCoordinator") : appText("thread"),
       "",
-      `- Titre : ${t.title} (\`${t.id}\`)`,
-      `- Agent : ${agentLine(t, agents)}`,
+      appText("title", t.title, t.id),
+      appText("logAgent", agentLine(t, agents)),
     );
     if (journal.running && journal.running !== t.model) {
       lines.push(
-        `- Tourne sur : ${named(modelNameOf(agent?.models, journal.running), journal.running)}`,
+        appText("runs", named(modelNameOf(agent?.models, journal.running), journal.running)),
       );
     }
-    if (effort?.name) lines.push(`- Effort : ${effort.name} (\`${effort.value}\`)`);
-    lines.push(`- Accès : ${ACCESS[t.permissionMode]}`);
+    if (effort?.name) lines.push(appText("logEffort", effort.name, effort.value));
+    lines.push(appText("access", ACCESS[t.permissionMode]));
     if (t.openedBy) {
       lines.push(
         by
-          ? `- Ouvert par le coordinateur \`${by.id}\` : ${agentLine(by, agents)}`
-          : `- Ouvert par le coordinateur \`${t.openedBy}\``,
+          ? appText("openedCoordinator", by.id, agentLine(by, agents))
+          : appText("openedCoordinator2", t.openedBy),
       );
     }
-    if (parent) lines.push(`- Fil parent \`${parent.id}\` : ${agentLine(parent, agents)}`);
-    if (t.role) lines.push(`- Rôle : ${t.role}`);
-    if (t.error) lines.push(`- Dernière erreur : ${t.error.split(/\r\n?|\n/)[0]}`);
-    lines.push("", "## Le serveur sur ce fil", "");
+    if (parent) lines.push(appText("parentThread", parent.id, agentLine(parent, agents)));
+    if (t.role) lines.push(appText("role", t.role));
+    if (t.error) lines.push(appText("lastError", t.error.split(/\r\n?|\n/)[0]));
+    lines.push("", appText("serverAboutThread"), "");
     if (journal.about.length) lines.push(...block(journal.about));
-    else lines.push("Aucune ligne aujourd'hui ni hier.");
+    else lines.push(appText("noLineTodayYesterday"));
     lines.push("");
   }
-  if (journal.github?.length) lines.push("## Connexion GitHub", "", ...block(journal.github), "");
-  lines.push("## Fin du journal du serveur", "");
-  if (journal.masked) lines.push("Masquée : un projet est verrouillé.");
+  if (journal.github?.length) lines.push(appText("logGithub"), "", ...block(journal.github), "");
+  lines.push(appText("endServerLog"), "");
+  if (journal.masked) lines.push(appText("hiddenProjectLocked"));
   else if (journal.recent.length) lines.push(...block(journal.recent));
-  else lines.push("Rien aujourd'hui.");
+  else lines.push(appText("nothingToday"));
   return `${lines.join("\n")}\n`;
 }

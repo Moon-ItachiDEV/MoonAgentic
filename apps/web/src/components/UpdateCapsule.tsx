@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n/locale.ts";
 // A newer version in the capsule at the top right of every page, kept in the main chunk: a
 // small moon beside what the capsule already holds, which stretches once to announce a version
 // ready, then folds back. It opens the card (AppUpdate.tsx), loaded on demand.
@@ -75,6 +76,7 @@ export const capsuleShown = (app: AppInfo | null | undefined): app is AppInfo =>
  * says of the app changes: the bar that holds it is drawn again far more often.
  */
 const Segment = memo(function Segment({ app }: { app: AppInfo }) {
+  useLocale();
   const now = useSyncExternalStore(subscribeBeat, readBeat);
   const button = useRef<HTMLButtonElement>(null);
   // The small moon rises the first time it shows on this page. Read here, written once it

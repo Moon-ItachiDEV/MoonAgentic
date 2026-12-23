@@ -1,3 +1,4 @@
+import { studioText } from "../i18n/messages/studio.ts";
 import type { Frame, Rect, TextArea } from "./board.ts";
 import { hash } from "../preparation/file-store.ts";
 
@@ -5,7 +6,7 @@ export type Specs = Pick<Frame, "width" | "height" | "theme" | "environment" | "
 const validSize = (n: number) => Number.isInteger(n) && n >= 64 && n <= 4096;
 export function checkSize({ width, height }: Pick<Specs, "width" | "height">) {
   if (!validSize(width) || !validSize(height) || width * height > 5000000)
-    throw Error("Dimensions attendues de 64 à 4096 px, jusqu’à 5 millions de pixels.");
+    throw Error(studioText("expectedSize644096Px"));
 }
 const safeTags = new Set(
   "a article aside b bdi blockquote br button caption code dd details div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i label legend li main mark nav ol p pre section small span strong sub summary sup table tbody td tfoot th thead time tr u ul".split(
@@ -29,14 +30,14 @@ export const sanitizeStudioCss = (s: string) => {
 /** Construct a new, inert tree. No active document is inspected, and neither the
  * source nodes nor their event handlers, links, media or scripts enter our DOM. */
 function staticMarkup(raw: string, spec: Specs) {
-  if (raw.length > 2000000) throw Error("HTML trop volumineux. Importe une capture PNG.");
+  if (raw.length > 2000000) throw Error(studioText("htmlTooLargeImportPng"));
   const template = document.createElement("template");
   template.innerHTML = raw;
   const doc = document.implementation.createHTMLDocument("");
   const rules: string[] = [];
   let remaining = 6000;
   function copy(node: Node, target: Element, depth = 0) {
-    if (depth > 100 || --remaining < 0) throw Error("Page complexe. Importe sa capture PNG.");
+    if (depth > 100 || --remaining < 0) throw Error(studioText("complexPageImportPngCapture"));
     if (node.nodeType === Node.TEXT_NODE) {
       target.append(doc.createTextNode(node.textContent ?? ""));
       return;
@@ -125,7 +126,7 @@ async function measure(tree: HTMLElement, { width, height }: Specs) {
   try {
     frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><body></body>`;
     await new Promise<void>((ok, fail) => {
-      const timer = setTimeout(() => fail(Error("Mesure indisponible.")), 6000);
+      const timer = setTimeout(() => fail(Error(studioText("measurementUnavailable"))), 6000);
       frame.onload = () => {
         clearTimeout(timer);
         ok();
@@ -133,7 +134,7 @@ async function measure(tree: HTMLElement, { width, height }: Specs) {
       document.body.append(frame);
     });
     const doc = frame.contentDocument;
-    if (!doc || !doc.defaultView) throw Error("Mesure indisponible.");
+    if (!doc || !doc.defaultView) throw Error(studioText("measurementUnavailable"));
     doc.head.append(doc.importNode(tree.querySelector("style")!, true));
     doc.body.replaceWith(doc.importNode(tree.querySelector("body")!, true));
     const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT),
@@ -161,13 +162,13 @@ function surface(width: number, height: number) {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) throw Error("Dessin indisponible.");
+  if (!ctx) throw Error(studioText("drawingUnavailable"));
   return ctx;
 }
 async function encode(canvas: HTMLCanvasElement) {
   const png = await new Promise<Blob>((ok, no) =>
     canvas.toBlob(
-      (blob) => (blob ? ok(blob) : no(Error("Impossible de figer le rendu."))),
+      (blob) => (blob ? ok(blob) : no(Error(studioText("renderingCouldntFrozen")))),
       "image/png",
     ),
   );
@@ -188,12 +189,12 @@ export async function renderPage(html: string, spec: Specs) {
     ctx.drawImage(img, 0, 0);
     return { ...geometry, ...(await encode(ctx.canvas)) };
   } catch {
-    throw Error("Le navigateur ne permet pas de figer cette page. Importe une capture PNG.");
+    throw Error(studioText("browserCantFreezePageImport"));
   }
 }
 export async function renderImage(blob: Blob, spec?: Specs) {
   if (blob.size > 20 * 1024 * 1024 || !/^image\/(?:png|jpeg|webp|gif|avif)$/i.test(blob.type))
-    throw Error("Utilise une image PNG, JPEG, GIF, AVIF ou WebP de moins de 20 Mio.");
+    throw Error(studioText("usePngJpegGifAvif"));
   const bitmap = await createImageBitmap(blob);
   try {
     const { width, height } = spec ?? bitmap;
@@ -214,7 +215,7 @@ export async function renderImage(blob: Blob, spec?: Specs) {
 }
 export async function differences(a: Frame, b: Frame) {
   const { width, height } = a;
-  if (width !== b.width || height !== b.height) throw Error("Formats différents.");
+  if (width !== b.width || height !== b.height) throw Error(studioText("differentFormats"));
   const read = async (blob: Blob) => {
     const bitmap = await createImageBitmap(blob);
     try {

@@ -1,3 +1,5 @@
+import { updatesText } from "../i18n/messages/updates.ts";
+import { tr } from "../i18n/text.ts";
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { readStale, startUpdateCheck, subscribeStale } from "../update.ts";
@@ -9,9 +11,9 @@ export function UpdateBanner() {
   return (
     <div className="updb glass stale" role="status">
       <span className="dvon" />
-      <span className="tx">Nouvelle version prête</span>
+      <span className="tx">{updatesText("newVersionReady")}</span>
       <button type="button" className="b2 ink press" onClick={() => location.reload()}>
-        Recharger
+        {tr("refreshContent")}
       </button>
     </div>
   );

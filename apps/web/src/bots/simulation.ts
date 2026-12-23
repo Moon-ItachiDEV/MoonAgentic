@@ -1,3 +1,4 @@
+import { botsText } from "../i18n/messages/bots.ts";
 /** No Hermes/connection imports. Outputs and links belong to the scenario, never
  * extracted as executable instructions from a prompt. Local civil dates handle DST. */
 export interface ScenarioJob {
@@ -101,7 +102,7 @@ function times(job: ScenarioJob, start: number, stop: number, warn: (s: string) 
   if (every && Number(every[1]) > 0) {
     const stride = Number(every[1]) * minute * ({ h: 60, d: 1440 }[every[2]![0]!] ?? 1);
     const anchor = job.next ?? start;
-    if (!job.next) warn("Intervalle sans origine connue, calculé depuis minuit.");
+    if (!job.next) warn(botsText("intervalNoKnownOriginComputed"));
     for (
       let at = anchor + Math.max(0, Math.ceil((start - anchor) / stride)) * stride;
       at < stop;
@@ -129,11 +130,11 @@ function times(job: ScenarioJob, start: number, stop: number, warn: (s: string) 
         const day = days.has(d.getDate());
         if (fields[2] === "*" || fields[4] === "*" ? week && day : week || day) when.push(at);
       }
-      if (!job.next) warn("Prochaine exécution non confirmée par Hermes, horaire extrapolé.");
+      if (!job.next) warn(botsText("nextRunNotConfirmedHermes"));
       return when;
     }
   }
-  warn("Horaire non interprété. Seule la prochaine date connue peut être simulée.");
+  warn(botsText("scheduleNotUnderstoodOnlyNext"));
   return job.next && job.next >= start && job.next < stop ? [job.next] : [];
 }
 export function localDay(date: Date) {
@@ -153,7 +154,7 @@ export function simulateWeek(
 ) {
   const start = new Date(day + "T00:00:00");
   if (!Number.isFinite(start.getTime()) || localDay(start) !== day)
-    throw new Error("Choisis un jour de départ valide.");
+    throw new Error(botsText("chooseValidStartDay"));
   const end = new Date(start);
   end.setDate(end.getDate() + 7);
   const days = Array.from({ length: 7 }, (_, i) => {
@@ -162,14 +163,10 @@ export function simulateWeek(
     return localDay(d);
   });
   const warnings = new Set(
-    missing.map(
-      (label) => label + " · Profil absent ou horaires non chargés. Aucun événement supposé.",
-    ),
+    missing.map((label) => label + botsText("profileMissingSchedulesNotLoaded")),
   );
   if (start.getTimezoneOffset() !== end.getTimezoneOffset())
-    warnings.add(
-      "Changement d’heure cette semaine. Une heure locale peut être absente ou se répéter. Vérifie le décalage UTC indiqué.",
-    );
+    warnings.add(botsText("clocksChangeWeekLocalTime"));
   const indexed = new Map(jobs.map((job) => [job.key, job]));
   const rows: Projection[] = [];
   const label = (job: ScenarioJob) => job.owner + " · " + job.name;
@@ -180,17 +177,15 @@ export function simulateWeek(
     let from = trigger;
     while (job) {
       if (visited.has(job.key)) {
-        warnings.add(
-          label(first) + " · Boucle arrêtée avant une deuxième visite de " + label(job) + ".",
-        );
+        warnings.add(label(first) + botsText("loopStoppedBeforeSecondVisit") + label(job) + ".");
         return;
       }
       if (visited.size >= MAX_STEPS) {
-        warnings.add(label(first) + " · Enchaînement limité à " + MAX_STEPS + " étapes.");
+        warnings.add(label(first) + botsText("chainLimited") + MAX_STEPS + botsText("steps"));
         return;
       }
       if (!job.active) {
-        warnings.add(label(job) + " · Routine en pause, transmission fictive interrompue.");
+        warnings.add(label(job) + botsText("routinePausedFictitiousHandOff"));
         return;
       }
       if (rows.length >= MAX_EVENTS) {
@@ -209,7 +204,7 @@ export function simulateWeek(
       if (!job.follow) return;
       const target = indexed.get(job.follow);
       if (!target) {
-        warnings.add(label(job) + " · Routine destinataire absente.");
+        warnings.add(label(job) + botsText("receivingRoutineMissing"));
         return;
       }
       from = label(job);
@@ -219,10 +214,10 @@ export function simulateWeek(
   if (seed) {
     const chosen = indexed.get(seed.key);
     const at = instant(day + "t" + seed.time);
-    if (!chosen || !/^\d\d:\d\d$/.test(seed.time)) throw new Error("Vérifie l’événement fictif.");
-    if (at === undefined)
-      throw new Error("Cette heure n’existe pas ce jour-là dans le fuseau de l’appareil.");
-    emit(chosen, at, "Événement fictif");
+    if (!chosen || !/^\d\d:\d\d$/.test(seed.time))
+      throw new Error(botsText("checkFictitiousEvent"));
+    if (at === undefined) throw new Error(botsText("timeDoesNotExistDay"));
+    emit(chosen, at, botsText("fictitiousEvent"));
   }
   for (const job of jobs.slice(0, 120)) {
     if (!job.active) continue;
@@ -235,8 +230,7 @@ export function simulateWeek(
     }
     if (truncated) break;
   }
-  if (truncated || jobs.length > 120)
-    warnings.add("Résultats partiels · maximum 120 routines et 12 000 étapes.");
+  if (truncated || jobs.length > 120) warnings.add(botsText("partialResults120Routines12"));
   rows.sort((a, b) => a.at - b.at);
   const slots = new Map<number, Projection>();
   const deliveries = new Map<string, Projection>();
@@ -254,11 +248,8 @@ export function simulateWeek(
     }
     deliveries.set(key, row);
   }
-  if (rows.some((r) => r.overlap))
-    warnings.add("Chevauchement · plusieurs étapes dans la même minute, transmissions comprises.");
+  if (rows.some((r) => r.overlap)) warnings.add(botsText("overlapSeveralStepsSameMinute"));
   if (rows.some((r) => r.duplicate))
-    warnings.add(
-      "Doublon potentiel · même sortie fictive pour le même destinataire dans la même minute.",
-    );
+    warnings.add(botsText("possibleDuplicateSameFictitiousOutput"));
   return { rows, days, warnings: [...warnings], truncated: truncated || jobs.length > 120 };
 }

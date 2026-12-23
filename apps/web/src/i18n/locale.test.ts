@@ -19,16 +19,18 @@ it("has a nonblank pair for every key with the same numbered fields, including p
     const length = Array.from(fr.replace(/\{\d+\}/g, "")).length;
     expect(Array.from(expand(fr)).length).toBe(Array.from(fr).length + Math.ceil(length * 0.4));
   };
-  const bundles = import.meta.glob<{ messages: Record<string, readonly [string, string]> }>(
-    "./messages/*.ts",
-    { eager: true },
-  );
+  type Bundle = {
+    messages: Record<string, readonly [string, string]>;
+    plurals?: Record<string, readonly [readonly [string, string], readonly [string, string]]>;
+  };
+  const bundles = import.meta.glob<Bundle>("./messages/*.ts", { eager: true });
   for (const messages of [catalog, ...Object.values(bundles).map((bundle) => bundle.messages)])
     for (const [fr, en] of Object.values(messages)) verify(fr, en);
-  for (const [fr, en] of Object.values(plurals)) {
-    verify(fr[0], en[0]);
-    verify(fr[1], en[1]);
-  }
+  for (const forms of [plurals, ...Object.values(bundles).map((bundle) => bundle.plurals ?? {})])
+    for (const [fr, en] of Object.values(forms)) {
+      verify(fr[0], en[0]);
+      verify(fr[1], en[1]);
+    }
 });
 it("selects plurals by language and formats by region", () => {
   expect([0, 1, 2].map((n) => form("fr", n))).toEqual([0, 0, 1]);

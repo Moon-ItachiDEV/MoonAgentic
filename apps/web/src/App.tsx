@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 import { tr, count as plural } from "./i18n/text.ts";
 import { useLocale } from "./i18n/locale.ts";
 import { ariaKey, titleKey, shortcut, useKeymap, type Command } from "./access/keys.ts";
@@ -2312,7 +2313,7 @@ export function App({
           <ShareCheck
             key={exportCopy.thread.id}
             source={[exportCopy.source]}
-            dest="Fichier Markdown sur cet appareil. Si la copie change, son nom devient discussion.md."
+            dest={appText("markdownFileDeviceIfCopy")}
             label={tr("downloadMarkdown")}
             onClose={() => setExportCopy(undefined)}
             onConfirm={(copies) => {

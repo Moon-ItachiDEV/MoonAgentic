@@ -1,3 +1,4 @@
+import { said } from "../i18n/messages/shared.ts";
 import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 import {
@@ -61,7 +62,8 @@ export function TaskInspector({
       </Sheet>
     );
   const graph = dependencies(tasks, id, after);
-  const reason = after && dependencyProblem(map, id, after);
+  const problem = after && dependencyProblem(map, id, after);
+  const reason = problem && said(problem);
   const label = (t: PlannerTask) => plannerTitle(t.text);
   const chain = [...graph.parents.toReversed(), task];
   const obsolete = !initial || plannerRevision(task) !== plannerRevision(initial);

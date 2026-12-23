@@ -1,3 +1,4 @@
+import { serverText } from "../i18n/messages/server.ts";
 import { useLocale } from "../i18n/locale.ts";
 import { tr, count as plural } from "../i18n/text.ts";
 import { openMissionDesk } from "../missions/open.ts";
@@ -588,7 +589,7 @@ function Conversation({
     return (
       <div key={item.id} className="item" data-item={item.id}>
         {i === firstNew && (
-          <div className={`nsep${newLabel === "Nouveau" ? "" : " past"}`} role="separator">
+          <div className={`nsep${newLabel === tr("newTask") ? "" : " past"}`} role="separator">
             <i />
             <span>{newLabel}</span>
             <i />
@@ -1832,7 +1833,7 @@ function PermissionCard({ item }: { item: Extract<Item, { kind: "permission" }> 
       <div className="ask done">
         <div className="aq">
           <b>{item.title}</b>
-          <span>{chosen ? chosen.name : tr("cancelled")}</span>
+          <span>{chosen ? serverText(chosen.name) : tr("cancelled")}</span>
         </div>
         {chosen && <small>{permissionScope(chosen)}</small>}
       </div>

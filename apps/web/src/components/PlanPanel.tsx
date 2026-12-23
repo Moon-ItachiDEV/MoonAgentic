@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { useFocusScope } from "../access/focus.ts";
 // The whole plan of a thread on the phone, opened from its pill: loaded the first time it
 // opens, over the top of the page.
@@ -52,7 +53,7 @@ export function PlanPanel({
         aria-modal
         className={`plpan${leaving ? " out" : ""}`}
         role="dialog"
-        aria-label={`Plan : ${thread.title}`}
+        aria-label={appText("plan", thread.title)}
       >
         <div className="plhd">
           <PlanHead thread={thread} entries={entries} />
@@ -60,7 +61,7 @@ export function PlanPanel({
             ref={close}
             type="button"
             className="plx press"
-            aria-label="Fermer le plan"
+            aria-label={appText("closePlan")}
             onClick={onClose}
           >
             <I n="x" s={20} />

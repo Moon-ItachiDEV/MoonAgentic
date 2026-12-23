@@ -1,17 +1,19 @@
 // How GitHub is described to the user: pure, so it is easy to test.
+import { settingsText } from "./i18n/messages/settings.ts";
+import { tr } from "./i18n/text.ts";
 import type { GithubRepo, GithubStatus, GithubVault, LocalClone } from "@moonagentic/protocol";
 
 /** Where MoonAgentic keeps its own sign-in, in the user's words. */
 export function vaultText(vault: GithubVault | undefined): string {
   switch (vault) {
     case "windows":
-      return "La connexion est chiffrée avec ton compte Windows, sur cette machine seulement.";
+      return settingsText("signEncryptedWindowsAccountMachine");
     case "macos":
-      return "La connexion est gardée dans le trousseau macOS de cette machine.";
+      return settingsText("signKeptMachinesMacosKeychain");
     case "linux":
-      return "La connexion est gardée dans le trousseau du système de cette machine.";
+      return settingsText("signKeptMachinesSystemKeyring");
     case "file":
-      return "La connexion est gardée dans un fichier que seul ton compte peut lire, sur cette machine.";
+      return settingsText("signKeptFileOnlyAccount");
     default:
       return "";
   }
@@ -24,46 +26,46 @@ export function githubStatusText(status: GithubStatus): {
   detail: string;
 } {
   if (!status.git) {
-    return { tone: "err", label: "git introuvable", detail: "Installe git : https://git-scm.com" };
+    return {
+      tone: "err",
+      label: settingsText("gitNotFound"),
+      detail: settingsText("installGitHttpsGitScm"),
+    };
   }
   if (status.login && status.account === "moonagentic") {
     return {
       tone: "ok",
-      label: `Connecté : @${status.login}`,
-      detail:
-        `MoonAgentic clone, pousse et ouvre les pull requests avec ce compte. ${vaultText(status.vault)}`.trim(),
+      label: settingsText("signed", status.login),
+      detail: settingsText("moonagenticClonesPushesOpensPull", vaultText(status.vault)).trim(),
     };
   }
   if (status.login) {
     return {
       tone: "ok",
-      label: `Connecté avec gh : @${status.login}`,
-      detail: "git pousse et gh ouvre les pull requests avec ce compte.",
+      label: settingsText("signedGh", status.login),
+      detail: settingsText("gitPushesGhOpensPull"),
     };
   }
   if (status.canSignIn) {
     return {
       tone: "warn",
-      label: "Pas connecté",
-      detail:
-        "Connecte-toi à GitHub pour choisir tes dépôts dans une liste et pousser tes branches.",
+      label: settingsText("notSigned"),
+      detail: settingsText("signGithubChooseRepositoriesList"),
     };
   }
   if (status.gitAuth === "helper") {
     return {
       tone: "warn",
-      label: status.gh ? "gh pas connecté" : "Sans GitHub CLI",
-      detail: status.gh
-        ? "git peut pousser. Pour ouvrir les pull requests et lister tes dépôts : gh auth login."
-        : "git peut pousser. Pour ouvrir les pull requests et lister tes dépôts, installe GitHub CLI (https://cli.github.com) puis gh auth login.",
+      label: status.gh ? settingsText("ghNotSigned") : settingsText("withoutGithubCli"),
+      detail: status.gh ? settingsText("gitCanPushOpenPull") : settingsText("gitCanPushOpenPull2"),
     };
   }
   return {
     tone: "warn",
-    label: "Connexion requise",
+    label: tr("login"),
     detail: status.gh
-      ? "Lance gh auth login dans un terminal sur cette machine, puis Vérifier."
-      : "Installe GitHub CLI (https://cli.github.com), lance gh auth login, puis Vérifier.",
+      ? settingsText("runGhAuthLoginTerminal")
+      : settingsText("installGithubCliHttpsCli"),
   };
 }
 

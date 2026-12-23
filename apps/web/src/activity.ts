@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 import type { Item } from "@moonagentic/protocol";
 import type { GlyphKind } from "./glyphs.ts";
 import { refName } from "./local-files.ts";
@@ -133,40 +134,40 @@ const clip = (text: string, max = 60) =>
 
 /** What the agent is doing, in a few words, from the item it is at. */
 export function activityLabel(item: Item | undefined): string {
-  if (!item) return "Travaille…";
+  if (!item) return appText("working");
   switch (item.kind) {
     case "thought":
-      return "Réfléchit…";
+      return appText("thinking");
     case "agent":
-      return "Écrit…";
+      return appText("writing");
     case "permission":
       return clip(item.title);
     case "tool": {
-      if (isImageGeneration(item)) return "Crée l'image…";
+      if (isImageGeneration(item)) return appText("creatingImage");
       const file = fileIn(item.title);
       switch (item.toolKind) {
         case "read":
-          return file ? `Lit ${file}…` : "Lit des fichiers…";
+          return file ? appText("reading", file) : appText("readingFiles");
         case "edit":
-          return file ? `Modifie ${file}…` : "Modifie des fichiers…";
+          return file ? appText("editing", file) : appText("editingFiles");
         case "delete":
-          return file ? `Supprime ${file}…` : "Supprime des fichiers…";
+          return file ? appText("deleting", file) : appText("deletingFiles");
         case "move":
-          return file ? `Déplace ${file}…` : "Déplace des fichiers…";
+          return file ? appText("moving", file) : appText("movingFiles");
         case "search":
-          return WEB_SEARCH.test(item.title) ? "Cherche sur le web…" : "Cherche dans le code…";
+          return WEB_SEARCH.test(item.title) ? appText("searchingWeb") : appText("searchingCode");
         case "execute":
-          return TEST_CMD.test(item.title) ? "Lance les tests…" : "Lance une commande…";
+          return TEST_CMD.test(item.title) ? appText("runningTests") : appText("runningCommand");
         case "fetch":
-          return "Consulte le web…";
+          return appText("browsingWeb");
         case "think":
-          return "Réfléchit…";
+          return appText("thinking");
         default:
           return clip(item.title);
       }
     }
     default:
-      return "Travaille…";
+      return appText("working");
   }
 }
 

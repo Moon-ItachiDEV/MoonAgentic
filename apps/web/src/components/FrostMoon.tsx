@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { useReducedMotion } from "../access/reading.ts";
 import type { GlyphKind } from "../glyphs.ts";
 import { isPageHidden, onPageVisibility } from "../visibility.ts";
@@ -506,14 +507,14 @@ export function FrostMoon({
   const resolvedLabel =
     label ??
     (isChef
-      ? "Un bot chef givré couronné au regard expressif qui réagit à l'état de l'agent"
+      ? appText("frostedCrownedLeadBotExpressive")
       : isPlanet
-        ? "Une planète givrée à anneau cristallin au regard expressif qui réagit à l'état de l'agent"
+        ? appText("frostedPlanetCrystalRingExpressive")
         : isStar
-          ? "Une étoile givrée au regard expressif qui réagit à l'état de l'agent"
+          ? appText("frostedStarExpressiveGazeReacts")
           : isFull
-            ? "Une pleine lune givrée au regard expressif qui réagit à l'état de l'agent"
-            : "Un croissant de lune givré au regard expressif qui réagit à l'état de l'agent");
+            ? appText("frostedFullMoonExpressiveGaze")
+            : appText("frostedCrescentMoonExpressiveGaze"));
 
   const root = useRef<HTMLDivElement>(null);
   const floatRef = useRef<SVGGElement>(null);

@@ -1,3 +1,4 @@
+import { profilesText } from "../i18n/messages/profiles.ts";
 import { mcpReaches, type McpServerInfo, type McpTool } from "@moonagentic/protocol";
 
 export type LastProbe = { at: number; tools: McpTool[]; failedAt?: number };
@@ -15,16 +16,24 @@ export function entitlement(
   return {
     allowed,
     reason: [
-      server.enabled ? "Activé" : "Désactivé",
+      server.enabled ? profilesText("turned") : profilesText("turnedOff"),
       !scope
         ? server.projectIds
-          ? "projet hors liste"
-          : "projet exclu"
+          ? profilesText("projectNotListed")
+          : profilesText("projectExcluded")
         : server.projectIds
-          ? "projet inclus"
-          : "tous les projets sauf exceptions",
-      !listed ? "agent hors liste" : server.agentIds ? "agent choisi" : "tous les agents",
-      !review ? "fil ou coordinateur" : role ? "revue comprise" : "revue exclue",
+          ? profilesText("projectIncluded")
+          : profilesText("allProjectsExceptions"),
+      !listed
+        ? profilesText("agentNotListed")
+        : server.agentIds
+          ? profilesText("agentChosen")
+          : profilesText("allAgents"),
+      !review
+        ? profilesText("threadCoordinator")
+        : role
+          ? profilesText("reviewIncluded")
+          : profilesText("reviewExcluded"),
     ].join(" · "),
   };
 }

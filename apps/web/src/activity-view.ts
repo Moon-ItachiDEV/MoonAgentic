@@ -1,13 +1,36 @@
+import { activityText } from "./i18n/messages/server.ts";
+import { usageText } from "./i18n/messages/usage.ts";
+import { tr } from "./i18n/text.ts";
 import { region } from "./i18n/locale.ts";
 // How Réglages › Activité reads the server's history: its filters, its days, its lines.
 import type { ActivityBy, ActivityEntry, ActivityKind } from "@moonagentic/protocol";
 import type { IconName } from "./v2/sprite.ts";
 
 export const ACTIVITY_FILTERS = [
-  { id: "all", label: "Tous" },
-  { id: "seul", label: "Seul" },
-  { id: "toi", label: "Approuvé par toi" },
-  { id: "undone", label: "Annulé" },
+  {
+    id: "all",
+    get label() {
+      return tr("all");
+    },
+  },
+  {
+    id: "seul",
+    get label() {
+      return usageText("alone");
+    },
+  },
+  {
+    id: "toi",
+    get label() {
+      return usageText("approved");
+    },
+  },
+  {
+    id: "undone",
+    get label() {
+      return tr("cancelled");
+    },
+  },
 ] as const;
 export type ActivityFilter = (typeof ACTIVITY_FILTERS)[number]["id"];
 
@@ -35,10 +58,18 @@ export function counts(entries: readonly ActivityEntry[]): Record<ActivityFilter
 }
 
 export const BY_LABEL: Record<ActivityBy, string> = {
-  seul: "Seul",
-  toi: "Par toi",
-  approuve: "Approuvé par toi",
-  github: "Sur GitHub",
+  get seul() {
+    return usageText("alone");
+  },
+  get toi() {
+    return tr("byYou");
+  },
+  get approuve() {
+    return usageText("approved");
+  },
+  get github() {
+    return usageText("github");
+  },
 };
 
 /** The grey icon of a line. */
@@ -58,10 +89,10 @@ export function iconOf(entry: ActivityEntry): IconName {
 
 /** The line's sentence: what happened, and to what. */
 export function sentence(entry: ActivityEntry): string {
-  if (entry.kind === "permission" && entry.text) return `${entry.title} : ${entry.text}`;
-  if (entry.threadTitle && entry.kind !== "permission")
-    return `${entry.title} – ${entry.threadTitle}`;
-  return entry.title;
+  const title = activityText(entry.title);
+  if (entry.kind === "permission" && entry.text) return tr("labelled", title, entry.text);
+  if (entry.threadTitle && entry.kind !== "permission") return `${title} – ${entry.threadTitle}`;
+  return title;
 }
 
 /** What the grey line under it says: who, then where. */
@@ -80,9 +111,13 @@ export function metaOf(entry: ActivityEntry, projectName: string | undefined): s
 export function matches(entry: ActivityEntry, query: string, projectName?: string): boolean {
   const q = fold(query.trim());
   if (!q) return true;
-  return [entry.title, entry.threadTitle, entry.text, projectName, BY_LABEL[entry.by]].some(
-    (s) => !!s && fold(s).includes(q),
-  );
+  return [
+    activityText(entry.title),
+    entry.threadTitle,
+    entry.text,
+    projectName,
+    BY_LABEL[entry.by],
+  ].some((s) => !!s && fold(s).includes(q));
 }
 
 const fold = (s: string) =>
@@ -106,10 +141,10 @@ const dayKey = (at: number) => {
 
 /** « Aujourd'hui », « Hier », « Lundi 30 novembre », with its year when it is not this one. */
 export function dayLabel(at: number, now: number): string {
-  if (dayKey(at) === dayKey(now)) return "Aujourd'hui";
+  if (dayKey(at) === dayKey(now)) return tr("today");
   const n = new Date(now);
   if (dayKey(at) === dayKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1, 12).getTime()))
-    return "Hier";
+    return usageText("yesterday");
   const d = new Date(at);
   const label = d.toLocaleDateString(region(), {
     weekday: "long",
@@ -138,24 +173,32 @@ export function byDay(
 /** « il y a 12 min », « il y a 3 h », « il y a 2 j ». */
 export function ago(at: number, now: number): string {
   const min = Math.floor((now - at) / 60_000);
-  if (min < 1) return "à l'instant";
-  if (min < 60) return `il y a ${min} min`;
+  if (min < 1) return tr("justNow");
+  if (min < 60) return tr("minutesAgo", min);
   const h = Math.floor(min / 60);
-  if (h < 24) return `il y a ${h} h`;
-  return `il y a ${Math.floor(h / 24)} j`;
+  if (h < 24) return tr("hoursAgo", h);
+  return tr("daysAgo", Math.floor(h / 24));
 }
 
 /** The thread's access, as the composer names it. */
 export const ACCESS_LABEL = {
-  supervised: "Demande d'abord",
-  edits: "Éditions auto",
-  full: "Accès complet",
+  get supervised() {
+    return tr("askFirst");
+  },
+  get edits() {
+    return tr("autoEdits");
+  },
+  get full() {
+    return tr("fullAccess");
+  },
 } as const;
 
 /** Why it could happen, for a line an agent did; undefined when it says nothing more. */
 export function whyItCould(entry: ActivityEntry): string | undefined {
-  if (entry.by === "approuve") return "Approuvé par toi";
+  if (entry.by === "approuve") return usageText("approved");
   if (entry.by === "seul" && entry.access && (entry.kind === "pr" || entry.kind === "permission"))
-    return entry.kind === "permission" ? "Accès du fil élargi" : ACCESS_LABEL[entry.access];
+    return entry.kind === "permission"
+      ? usageText("threadAccessWidened")
+      : ACCESS_LABEL[entry.access];
   return undefined;
 }

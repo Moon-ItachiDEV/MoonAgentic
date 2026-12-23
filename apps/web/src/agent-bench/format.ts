@@ -31,7 +31,7 @@ export const roleNames = {
   orchestrateur: "orchestrator",
   builder: "builder",
   reviewer: "reviewer",
-  recherche: "searchTitle",
+  recherche: "researcher",
   tests: "tests",
   redaction: "writing",
 } as const satisfies Record<Role, string>;

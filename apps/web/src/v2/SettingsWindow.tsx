@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -153,7 +154,7 @@ function Window<T extends string>(props: {
       >
         <div className="pph">
           <h3>{props.title}</h3>
-          <button type="button" className="pib" aria-label="Fermer" onClick={onClose}>
+          <button type="button" className="pib" aria-label={tr("close")} onClick={onClose}>
             <I n="x" s={16} />
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { serverText } from "../i18n/messages/server.ts";
 import { tr, count as plural } from "../i18n/text.ts";
 import { LanguageSettings } from "../i18n/LanguageSettings.tsx";
 import { KeySettings } from "../access/KeySettings.tsx";
@@ -418,7 +419,7 @@ interface GithubProps {
 /** An agent's state in a sentence, under its name. */
 function agentSentence(agent: AgentInfo, checking: boolean): { text: string; error?: true } {
   if (checking) return { text: tr("checking") };
-  if (!agent.available) return { text: agent.hint ?? tr("notInstalled") };
+  if (!agent.available) return { text: agent.hint ? serverText(agent.hint) : tr("notInstalled") };
   const check = agent.check;
   if (!check) return { text: tr("unchecked") };
   if (check.ok) return { text: tr("ready") };

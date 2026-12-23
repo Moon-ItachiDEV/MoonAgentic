@@ -1,3 +1,4 @@
+import { appCount } from "../i18n/messages/app.ts";
 import { tr } from "../i18n/text.ts";
 import type { PullRequestInfo } from "@moonagentic/protocol";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -88,7 +89,7 @@ function PeekCard({ url }: { url: string }) {
   if (pr.createdAt) facts.push(<span key="t">{agoText(pr.createdAt)}</span>);
   if (size.length) facts.push(<span key="s">{size}</span>);
   if (pr.files !== undefined)
-    facts.push(<span key="f">{`${pr.files} fichier${pr.files > 1 ? "s" : ""}`}</span>);
+    facts.push(<span key="f">{appCount("files", pr.files, pr.files)}</span>);
   return (
     <span className="prpk" role="tooltip">
       <span className="tt">{pr.title}</span>

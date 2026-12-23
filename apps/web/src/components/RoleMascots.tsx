@@ -1,3 +1,4 @@
+import { settingsText } from "../i18n/messages/settings.ts";
 import { ROLE_COLORS, ROLE_PHASES, type RoleMascot } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { connection } from "../connection.ts";
@@ -6,54 +7,64 @@ import { Masc, type MascJob, useMascLook } from "../v2/Masc.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
 import type { FrostMoonState } from "./FrostMoon.tsx";
 
-const GROUPS: [string, [MascJob, string][]][] = [
+const GROUPS: [() => string, [MascJob, () => string][]][] = [
   [
-    "Revue",
+    () => settingsText("reviewGroup"),
     [
-      ["rev", "Relecteurs"],
-      ["arb", "Arbitre"],
+      ["rev", () => settingsText("roleReviewers")],
+      ["arb", () => settingsText("roleJudge")],
     ],
   ],
 ];
 
 const PHASE_NAME: Record<RoleMascot["phase"], string> = {
-  crescent: "Croissant",
-  full: "Pleine lune",
-  star: "Étoile",
-  planet: "Planète",
-  chef: "Chef",
+  get crescent() {
+    return settingsText("crescent");
+  },
+  get full() {
+    return settingsText("fullMoon");
+  },
+  get star() {
+    return settingsText("star");
+  },
+  get planet() {
+    return settingsText("planet");
+  },
+  get chef() {
+    return settingsText("lead");
+  },
 };
 
 /** Each tint with its name and the two colours of its swatch. */
-const TINT: Record<RoleMascot["color"], [string, string, string]> = {
-  moon: ["Moon", "#d3dfff", "#86a0ff"],
-  violet: ["Violet", "#e6d6ff", "#b48aff"],
-  gold: ["Or", "#fef0be", "#fbcb52"],
-  blue: ["Blue", "#c8eeff", "#6cd0ff"],
-  orange: ["Orange", "#ffddc8", "#ff9d64"],
-  emerald: ["Émeraude", "#c6f9e4", "#5ee3b0"],
-  rose: ["Rose", "#ffd6eb", "#fb8cc2"],
-  crimson: ["Carmin", "#ffd4d8", "#ff7a88"],
-  silver: ["Argent", "#e6ecf4", "#b0bfd4"],
+const TINT: Record<RoleMascot["color"], [() => string, string, string]> = {
+  moon: [() => settingsText("tintMoon"), "#d3dfff", "#86a0ff"],
+  violet: [() => settingsText("tintViolet"), "#e6d6ff", "#b48aff"],
+  gold: [() => settingsText("tintGold"), "#fef0be", "#fbcb52"],
+  blue: [() => settingsText("tintBlue"), "#c8eeff", "#6cd0ff"],
+  orange: [() => "Orange", "#ffddc8", "#ff9d64"],
+  emerald: [() => settingsText("tintEmerald"), "#c6f9e4", "#5ee3b0"],
+  rose: [() => settingsText("tintRose"), "#ffd6eb", "#fb8cc2"],
+  crimson: [() => settingsText("tintCrimson"), "#ffd4d8", "#ff7a88"],
+  silver: [() => settingsText("tintSilver"), "#e6ecf4", "#b0bfd4"],
 };
 
 /** The faces a mascot makes, each from what its role really does. */
-const FACES: [FrostMoonState, string][] = [
-  ["repos", "Repos"],
-  ["demarre", "Démarre"],
-  ["pense", "Pense"],
-  ["cherche", "Cherche"],
-  ["lit", "Lit"],
-  ["ecrit", "Écrit"],
-  ["modifie", "Modifie"],
-  ["commande", "Commande"],
-  ["tests", "Tests"],
-  ["web", "Web"],
-  ["travaille", "Travaille"],
-  ["attend", "Attend"],
-  ["file", "File"],
-  ["termine", "Terminé"],
-  ["erreur", "Erreur"],
+const FACES: [FrostMoonState, () => string][] = [
+  ["repos", () => settingsText("faceResting")],
+  ["demarre", () => settingsText("faceStarting")],
+  ["pense", () => settingsText("faceThinking")],
+  ["cherche", () => settingsText("faceSearching")],
+  ["lit", () => settingsText("faceReading")],
+  ["ecrit", () => settingsText("faceWriting")],
+  ["modifie", () => settingsText("faceEditing")],
+  ["commande", () => settingsText("faceCommand")],
+  ["tests", () => "Tests"],
+  ["web", () => "Web"],
+  ["travaille", () => settingsText("faceWorking")],
+  ["attend", () => settingsText("faceWaiting")],
+  ["file", () => settingsText("faceQueued")],
+  ["termine", () => settingsText("faceDone")],
+  ["erreur", () => settingsText("faceError")],
 ];
 
 function RoleRow({ job, label, onOpen }: { job: MascJob; label: string; onOpen: () => void }) {
@@ -65,7 +76,7 @@ function RoleRow({ job, label, onOpen }: { job: MascJob; label: string; onOpen: 
       </span>
       <span className="tx">{label}</span>
       <span className="rt">
-        {TINT[look.color][0]}
+        {TINT[look.color][0]()}
         <I n="right" s={15} />
       </span>
     </button>
@@ -113,7 +124,7 @@ function FaceWheel({
             className={`xi${f === face ? " c" : ""}`}
             onClick={() => list.current?.scrollTo({ top: i * 48, behavior: "smooth" })}
           >
-            {name}
+            {name()}
           </button>
         ))}
       </div>
@@ -149,9 +160,9 @@ function RoleSheetBody({
         </div>
         <FaceWheel face={face} onFace={onFace} />
       </div>
-      <div className="gl2">Forme</div>
+      <div className="gl2">{settingsText("shape")}</div>
       <div className="ins">
-        <div className="msh" role="group" aria-label="Forme">
+        <div className="msh" role="group" aria-label={settingsText("shape")}>
           {ROLE_PHASES.map((phase) => (
             <button
               key={phase}
@@ -166,19 +177,19 @@ function RoleSheetBody({
           ))}
         </div>
       </div>
-      <div className="gl2">Teinte</div>
+      <div className="gl2">{settingsText("tint")}</div>
       <div className="ins">
-        <div className="mtw" role="group" aria-label="Teinte">
+        <div className="mtw" role="group" aria-label={settingsText("tint")}>
           {ROLE_COLORS.map((color) => (
             <button
               key={color}
               aria-pressed={look.color === color}
-              aria-label={TINT[color][0]}
+              aria-label={TINT[color][0]()}
               style={{ ["--g1" as string]: TINT[color][1], ["--g2" as string]: TINT[color][2] }}
               onClick={() => set({ phase: look.phase, color })}
             >
               <i />
-              <span>{TINT[color][0]}</span>
+              <span>{TINT[color][0]()}</span>
             </button>
           ))}
         </div>
@@ -190,18 +201,18 @@ function RoleSheetBody({
 /** Réglages › Mascottes: the moon of each role of a review, for every device. */
 export function RoleMascots() {
   const [open, setOpen] = useState<MascJob>();
-  const label = GROUPS.flatMap(([, list]) => list).find(([j]) => j === open)?.[1] ?? "";
+  const label = GROUPS.flatMap(([, list]) => list).find(([j]) => j === open)?.[1]() ?? "";
   return (
     <>
       {GROUPS.map(([group, list]) => (
-        <div key={group}>
+        <div key={list[0]![0]}>
           <div className="gl2">
-            {group}
-            <small>Celles qui relisent une pull request quand tu lances /revue.</small>
+            {group()}
+            <small>{settingsText("onesReviewPullRequestWhen")}</small>
           </div>
           <div className="ins">
             {list.map(([job, name]) => (
-              <RoleRow key={job} job={job} label={name} onOpen={() => setOpen(job)} />
+              <RoleRow key={job} job={job} label={name()} onOpen={() => setOpen(job)} />
             ))}
           </div>
         </div>

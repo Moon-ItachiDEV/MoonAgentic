@@ -1,3 +1,4 @@
+import { said } from "./i18n/messages/shared.ts";
 import { appLock } from "./app-lock.ts";
 import { inbox } from "./decisions.ts";
 import { localNotices } from "./local-notices.ts";
@@ -147,7 +148,8 @@ export async function requestNotice(
     if (decision === "skip") return "failed";
     const latest = validate ? validate() : source;
     if (!latest) return "failed";
-    const notice = displayNotice(latest, decision === "hide" || hideNoticeContent());
+    const raw = displayNotice(latest, decision === "hide" || hideNoticeContent());
+    const notice = { ...raw, title: said(raw.title), body: said(raw.body) };
     const options = {
       body: notice.body,
       tag: notice.tag,

@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { tr } from "../i18n/text.ts";
 import type { AgentInfo, Thread } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { connection } from "../connection.ts";
@@ -53,7 +55,7 @@ export function LogCard(props: {
     if (!text) return;
     const ok = await copyDiagnosticText(text);
     if (!ok) {
-      connection.notify("Copie impossible sur cet appareil.");
+      connection.notify(appText("couldntCopyDevice"));
       return;
     }
     setCopied(true);
@@ -63,20 +65,20 @@ export function LogCard(props: {
   return (
     <section
       className="dc logc"
-      aria-label="Journal"
+      aria-label={appText("log")}
       // Like the cards of requests: a press here leaves the composer's focus where it was.
       onMouseDown={(e) => {
         if (!(e.target as HTMLElement).closest(".lgb")) e.preventDefault();
       }}
     >
       <header className="hd">
-        <span className="pill">Journal</span>
+        <span className="pill">{appText("log")}</span>
         <span className="sp" />
         <button className="cp press" disabled={!text} onClick={() => void copy()}>
           <I n={copied ? "check" : "copies"} s={15} />
-          {copied ? "Copié" : "Copier"}
+          {copied ? tr("copied") : tr("copy")}
         </button>
-        <button className="ib press" aria-label="Fermer le journal" onClick={props.onClose}>
+        <button className="ib press" aria-label={appText("closeLog")} onClick={props.onClose}>
           <I n="x" s={16} />
         </button>
       </header>
@@ -86,7 +88,7 @@ export function LogCard(props: {
         ) : text ? (
           <Markdown text={text} />
         ) : (
-          <p className="lgw">Lecture…</p>
+          <p className="lgw">{appText("reading2")}</p>
         )}
       </div>
     </section>

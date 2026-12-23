@@ -1,6 +1,8 @@
 // « Exporter mes discussions » in Réglages › Confidentialité: every thread this device is
 // sent, each one as Markdown, in one ZIP made here. Nothing is added on the server: a locked
 // project's threads are not sent until its code is given, so they stay out of it.
+import { settingsText } from "./i18n/messages/settings.ts";
+import { tr } from "./i18n/text.ts";
 import type { AgentInfo, Bot, Item, Project, Thread } from "@moonagentic/protocol";
 import { exportFileName, portableName, threadMarkdown } from "./export.ts";
 import { wholeThread } from "./whole-thread.ts";
@@ -43,11 +45,11 @@ const MAX_UINT32 = 0xffffffff;
 /** Checks that a ZIP entry path stays strictly relative inside the archive folder. */
 function checkZipPath(path: string): void {
   if (!path || path.startsWith("/") || path.includes("\\")) {
-    throw new Error(`Chemin d'archive invalide : ${path}`);
+    throw new Error(settingsText("invalidArchivePath", path));
   }
   for (const part of path.split("/")) {
     if (!part || part === "." || part === "..") {
-      throw new Error(`Chemin d'archive invalide : ${path}`);
+      throw new Error(settingsText("invalidArchivePath", path));
     }
   }
 }
@@ -58,7 +60,7 @@ function checkZipPath(path: string): void {
  */
 export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[] {
   if (files.length > MAX_UINT16) {
-    throw new Error("Trop de fichiers pour une seule archive ZIP.");
+    throw new Error(settingsText("tooManyFilesSingleZip"));
   }
   const encoder = new TextEncoder();
   const { time, day } = dosTime(date);
@@ -69,12 +71,12 @@ export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[
     checkZipPath(file.path);
     const name = encoder.encode(file.path);
     if (name.length > MAX_UINT16) {
-      throw new Error("Nom de fichier trop long pour une archive ZIP.");
+      throw new Error(settingsText("fileNameTooLongZip"));
     }
     const crc = crc32(file.data);
     const size = file.data.length;
     if (size > MAX_UINT32 || offset > MAX_UINT32) {
-      throw new Error("L'archive dépasse la taille maximale du format ZIP.");
+      throw new Error(settingsText("archiveLargerThanZipFormat"));
     }
     const local = new Uint8Array(30 + name.length);
     const l = new DataView(local.buffer);
@@ -114,7 +116,7 @@ export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[
   }
   const centralSize = centrals.reduce((n, part) => n + part.length, 0);
   if (offset > MAX_UINT32 || centralSize > MAX_UINT32) {
-    throw new Error("L'archive dépasse la taille maximale du format ZIP.");
+    throw new Error(settingsText("archiveLargerThanZipFormat"));
   }
   const end = new Uint8Array(22);
   const e = new DataView(end.buffer);
@@ -157,7 +159,7 @@ function folderName(name: string): string {
     .slice(0, 60)
     .join("")
     .replace(/^[\s.]+|[\s.]+$/g, "");
-  if (!clean || clean === "." || clean === "..") return "Projet";
+  if (!clean || clean === "." || clean === "..") return tr("project");
   return portableName(clean, "projet");
 }
 
@@ -200,7 +202,7 @@ export function exportPaths(threads: Thread[], projects: Project[]): Map<string,
   const folderOf = (projectId: string) => {
     let folder = folders.get(projectId);
     if (folder) return folder;
-    const base = folderName(projectNames.get(projectId) ?? "Sans projet");
+    const base = folderName(projectNames.get(projectId) ?? settingsText("noProject"));
     folder = reserve(takenFolders, base, " ");
     folders.set(projectId, folder);
     return folder;
@@ -250,7 +252,7 @@ export interface ExportArchiveOptions {
 /** Thrown when an export is cancelled (e.g. app locked or user left the page). */
 export class ExportCancelled extends Error {
   constructor() {
-    super("Export annulé.");
+    super(settingsText("exportCancelled"));
     this.name = "ExportCancelled";
   }
 }

@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 import {
   agentSettingsFor,
   handoffRevision,
@@ -74,8 +75,8 @@ export async function confirmHandoff(
     live.queue?.length ||
     !agents.some((a) => a.id === route.agentId && a.name === to.name && a.available)
   )
-    throw new Error("Fil ou agent indisponible. Revois la destination.");
-  if (t.agentId !== to.id && !consent) throw new Error("Confirme la transmission de l’historique.");
+    throw new Error(appText("threadAgentUnavailableReviewDestination"));
+  if (t.agentId !== to.id && !consent) throw new Error(appText("confirmHistoryShouldPassed"));
   const command: Extract<ClientMessage, { type: "thread.handoff" }> = {
     type: "thread.handoff",
     threadId: t.id,

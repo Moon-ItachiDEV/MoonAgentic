@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 import { region } from "./i18n/locale.ts";
 // Réglages › Utilisation: what the agents' turns used, as the server counted them. Kept apart
 // from the view, so it is easy to test.
@@ -248,43 +249,13 @@ export function costText(cost: Record<string, number>): string | undefined {
 /** A change as « ↑23 % » or « ↓7 % ». */
 export function changeText(change: number): string {
   const pct = Math.round(change * 100);
-  return `${pct >= 0 ? "↑" : "↓"}${Math.min(999, Math.abs(pct))} %`;
+  return (pct >= 0 ? "↑" : "↓") + tr("percent", Math.min(999, Math.abs(pct)));
 }
 
-const MONTHS = [
-  "janvier",
-  "février",
-  "mars",
-  "avril",
-  "mai",
-  "juin",
-  "juillet",
-  "août",
-  "septembre",
-  "octobre",
-  "novembre",
-  "décembre",
-];
-const SHORT = [
-  "janv.",
-  "févr.",
-  "mars",
-  "avr.",
-  "mai",
-  "juin",
-  "juil.",
-  "août",
-  "sept.",
-  "oct.",
-  "nov.",
-  "déc.",
-];
-
 /** « décembre ». */
-export const monthName = (day: number): string => MONTHS[dateOfDay(day).getMonth()]!;
+export const monthName = (day: number): string =>
+  dateOfDay(day).toLocaleDateString(region(), { month: "long" });
 
 /** « 2 déc. ». */
-export const dayText = (day: number): string => {
-  const date = dateOfDay(day);
-  return `${date.getDate()} ${SHORT[date.getMonth()]}`;
-};
+export const dayText = (day: number): string =>
+  dateOfDay(day).toLocaleDateString(region(), { day: "numeric", month: "short" });

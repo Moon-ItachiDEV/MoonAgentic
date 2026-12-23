@@ -1,3 +1,4 @@
+import { botsText } from "../i18n/messages/bots.ts";
 // The bots' mascots: full shapes made of circles joined by their tangents (straight sides,
 // round corners), all of the same area. Each shape ends as 120 points around its centre, so
 // two shapes blend point by point when a bot changes look. Ported from the validated mockup.
@@ -123,136 +124,156 @@ const star = (n: number, outer: number, inner: number): Point[][] => {
 };
 
 /** Id, name, outline, smoothing, eyes when big [x, y], pose when small [angle, x, y]. */
-const DEFINITIONS: [BotShape, string, () => Point[][], number, Point, [number, number, number]][] =
+const DEFINITIONS: [
+  BotShape,
+  () => string,
+  () => Point[][],
+  number,
+  Point,
+  [number, number, number],
+][] = [
+  ["rond", () => botsText("shapeRound"), () => dots([[0, 0, 1]]), 0, [0, 0], [-26, 0.44, -0.26]],
   [
-    ["rond", "Rond", () => dots([[0, 0, 1]]), 0, [0, 0], [-26, 0.44, -0.26]],
-    [
-      "nuage",
-      "Nuage",
-      () =>
-        dots([
-          [-0.5, 0.2, 0.52],
-          [0.52, 0.24, 0.48],
-          [-0.14, -0.3, 0.6],
-          [0.4, -0.16, 0.44],
-          [0, 0.28, 0.56],
-        ]),
-      10,
-      [0, 0.04],
-      [-12, 0.28, -0.2],
+    "nuage",
+    () => botsText("shapeCloud"),
+    () =>
+      dots([
+        [-0.5, 0.2, 0.52],
+        [0.52, 0.24, 0.48],
+        [-0.14, -0.3, 0.6],
+        [0.4, -0.16, 0.44],
+        [0, 0.28, 0.56],
+      ]),
+    10,
+    [0, 0.04],
+    [-12, 0.28, -0.2],
+  ],
+  [
+    "carre",
+    () => botsText("shapeSquare"),
+    () => [
+      hull([
+        [-0.72, -0.72, 0.28],
+        [0.72, -0.72, 0.28],
+        [-0.72, 0.72, 0.28],
+        [0.72, 0.72, 0.28],
+      ]),
     ],
-    [
-      "carre",
-      "Carré",
-      () => [
-        hull([
-          [-0.72, -0.72, 0.28],
-          [0.72, -0.72, 0.28],
-          [-0.72, 0.72, 0.28],
-          [0.72, 0.72, 0.28],
-        ]),
-      ],
-      0,
-      [0, 0],
-      [-22, 0.22, -0.1],
+    0,
+    [0, 0],
+    [-22, 0.22, -0.1],
+  ],
+  [
+    "etoile4",
+    () => botsText("shapeStar"),
+    () => [
+      hull([
+        [0, -0.84, 0.27],
+        [0, 0.84, 0.27],
+        [-0.34, 0, 0.38],
+        [0.34, 0, 0.38],
+      ]),
+      hull([
+        [-0.84, 0, 0.27],
+        [0.84, 0, 0.27],
+        [0, -0.34, 0.38],
+        [0, 0.34, 0.38],
+      ]),
     ],
-    [
-      "etoile4",
-      "Étoile",
-      () => [
-        hull([
-          [0, -0.84, 0.27],
-          [0, 0.84, 0.27],
-          [-0.34, 0, 0.38],
-          [0.34, 0, 0.38],
-        ]),
-        hull([
-          [-0.84, 0, 0.27],
-          [0.84, 0, 0.27],
-          [0, -0.34, 0.38],
-          [0, 0.34, 0.38],
-        ]),
-      ],
-      30,
-      [0, 0],
-      [-14, 0.1, -0.05],
+    30,
+    [0, 0],
+    [-14, 0.1, -0.05],
+  ],
+  [
+    "trefle",
+    () => botsText("shapeClover"),
+    () => dots(ring(4, 0.47, 0.52, 0.785)),
+    8,
+    [0, 0],
+    [-22, 0.16, -0.12],
+  ],
+  [
+    "galet",
+    () => botsText("shapeHeart"),
+    () => [
+      hull([
+        [-0.42, -0.25, 0.52],
+        [0, 0.7, 0.22],
+      ]),
+      hull([
+        [0.42, -0.25, 0.52],
+        [0, 0.7, 0.22],
+      ]),
     ],
-    ["trefle", "Trèfle", () => dots(ring(4, 0.47, 0.52, 0.785)), 8, [0, 0], [-22, 0.16, -0.12]],
-    [
-      "galet",
-      "Cœur",
-      () => [
-        hull([
-          [-0.42, -0.25, 0.52],
-          [0, 0.7, 0.22],
-        ]),
-        hull([
-          [0.42, -0.25, 0.52],
-          [0, 0.7, 0.22],
-        ]),
-      ],
-      6,
-      [0, -0.12],
-      [-24, 0.2, -0.22],
+    6,
+    [0, -0.12],
+    [-24, 0.2, -0.22],
+  ],
+  [
+    "fleur",
+    () => botsText("shapeFlower"),
+    () => dots([...ring(5, 0.56, 0.44), [0, 0, 0.5]]),
+    8,
+    [0, 0],
+    [-18, 0.14, -0.08],
+  ],
+  [
+    "goutte",
+    () => botsText("shapeDrop"),
+    () => [
+      hull([
+        [0, 0.28, 0.86],
+        [0, -0.76, 0.15],
+      ]),
     ],
-    [
-      "fleur",
-      "Fleur",
-      () => dots([...ring(5, 0.56, 0.44), [0, 0, 0.5]]),
-      8,
-      [0, 0],
-      [-18, 0.14, -0.08],
+    0,
+    [0, 0.22],
+    [-24, 0.2, 0.12],
+  ],
+  [
+    "pilule",
+    () => botsText("shapePill"),
+    () => [
+      hull([
+        [-0.42, 0, 0.66],
+        [0.42, 0, 0.66],
+      ]),
     ],
-    [
-      "goutte",
-      "Goutte",
-      () => [
-        hull([
-          [0, 0.28, 0.86],
-          [0, -0.76, 0.15],
-        ]),
-      ],
-      0,
-      [0, 0.22],
-      [-24, 0.2, 0.12],
+    0,
+    [0, 0],
+    [-16, 0.36, -0.12],
+  ],
+  ["triangle", () => "Triangle", () => [hull(ring(3, 0.76, 0.36))], 0, [0, 0.2], [-28, 0.1, 0.1]],
+  [
+    "maison",
+    () => botsText("shapeHouse"),
+    () => [
+      hull([
+        [-0.6, 0.66, 0.24],
+        [0.6, 0.66, 0.24],
+        [-0.6, -0.1, 0.24],
+        [0.6, -0.1, 0.24],
+        [0, -0.76, 0.24],
+      ]),
     ],
-    [
-      "pilule",
-      "Pilule",
-      () => [
-        hull([
-          [-0.42, 0, 0.66],
-          [0.42, 0, 0.66],
-        ]),
-      ],
-      0,
-      [0, 0],
-      [-16, 0.36, -0.12],
-    ],
-    ["triangle", "Triangle", () => [hull(ring(3, 0.76, 0.36))], 0, [0, 0.2], [-28, 0.1, 0.1]],
-    [
-      "maison",
-      "Maison",
-      () => [
-        hull([
-          [-0.6, 0.66, 0.24],
-          [0.6, 0.66, 0.24],
-          [-0.6, -0.1, 0.24],
-          [0.6, -0.1, 0.24],
-          [0, -0.76, 0.24],
-        ]),
-      ],
-      0,
-      [0, 0.14],
-      [-20, 0.12, 0.12],
-    ],
-    ["soleil", "Soleil", () => star(8, 1.1, 0.8), 40, [0, 0], [-14, 0.1, -0.05]],
-    ["hexa", "Hexagone", () => [hull(ring(6, 0.8, 0.24))], 0, [0, 0], [-16, 0.12, -0.05]],
-  ];
+    0,
+    [0, 0.14],
+    [-20, 0.12, 0.12],
+  ],
+  ["soleil", () => botsText("shapeSun"), () => star(8, 1.1, 0.8), 40, [0, 0], [-14, 0.1, -0.05]],
+  [
+    "hexa",
+    () => botsText("shapeHexagon"),
+    () => [hull(ring(6, 0.8, 0.24))],
+    0,
+    [0, 0],
+    [-16, 0.12, -0.05],
+  ],
+];
 
 export interface ShapeInfo {
   id: BotShape;
-  label: string;
+  label: () => string;
   /** Its 120 points, for blending into another shape. */
   points: Point[];
   /** Its path, as SVG draws it. */
@@ -281,19 +302,19 @@ export function shapeOf(id: BotShape | undefined): ShapeInfo {
   return built!.get(id ?? "rond") ?? built!.get("rond")!;
 }
 
-export const COLORS: [BotColor, string][] = [
-  ["noir", "Noir"],
-  ["brun", "Brun"],
-  ["rouge", "Rouge"],
-  ["orange", "Orange"],
-  ["ambre", "Ambre"],
-  ["jaune", "Jaune"],
-  ["vert", "Vert"],
-  ["menthe", "Menthe"],
-  ["bleu", "Bleu"],
-  ["violet", "Violet"],
-  ["rose", "Rose"],
-  ["gris", "Gris"],
+export const COLORS: [BotColor, () => string][] = [
+  ["noir", () => botsText("colorBlack")],
+  ["brun", () => botsText("colorBrown")],
+  ["rouge", () => botsText("colorRed")],
+  ["orange", () => botsText("colorOrange")],
+  ["ambre", () => botsText("colorAmber")],
+  ["jaune", () => botsText("colorYellow")],
+  ["vert", () => botsText("colorGreen")],
+  ["menthe", () => botsText("colorMint")],
+  ["bleu", () => botsText("colorBlue")],
+  ["violet", () => botsText("colorPurple")],
+  ["rose", () => botsText("colorPink")],
+  ["gris", () => botsText("colorGrey")],
 ];
 
 /** How big a mascot is drawn: big (centred, straight eyes), an icon in a grid, a small face. */

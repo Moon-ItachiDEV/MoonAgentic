@@ -1,11 +1,17 @@
 // Deliberately separate from the media picker. The video never reaches uploadImage.
+import { preparationText, preparationCount } from "../i18n/messages/preparation.ts";
+import { tr } from "../i18n/text.ts";
 import { useEffect, useRef, useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
 import { appLock } from "../app-lock.ts";
 import { roomFor } from "../images.ts";
 import { fitSize, formatVideoTime, resolveDuration, seekVideo } from "../video-frames.ts";
 
-const titles = ["Début", "Geste", "Résultat attendu"];
+const titles = [
+  () => preparationText("stepStart"),
+  () => preparationText("stepAction"),
+  () => preparationText("stepResult"),
+];
 interface Box {
   left: number;
   top: number;
@@ -70,7 +76,11 @@ function Picture({
   return (
     <>
       <div style={{ position: "relative" }}>
-        <img className="story-picture" alt={`Image retenue · ${titles[index]}`} src={still.png} />
+        <img
+          className="story-picture"
+          alt={preparationText("imageKept", titles[index]!())}
+          src={still.png}
+        />
         {editing && (
           <span
             style={{
@@ -86,16 +96,16 @@ function Picture({
       </div>
       <div className="detail-actions">
         <button className="detail-link" onClick={go}>
-          Revenir à {formatVideoTime(still.at, true)}
+          {preparationText("goBack", formatVideoTime(still.at, true))}
         </button>
         <button className="detail-link" disabled={pending} onClick={() => replace(undefined)}>
-          Retirer l’image
+          {preparationText("removeImage")}
         </button>
       </div>
       {!editing ? (
         <div className="detail-actions">
           <button className="b2 soft press" disabled={pending} onClick={() => edit(true)}>
-            Masquer une zone
+            {preparationText("hideArea")}
           </button>
           {still.boxes.length > 0 && (
             <button
@@ -103,7 +113,7 @@ function Picture({
               disabled={pending}
               onClick={() => apply(still.boxes.slice(0, -1))}
             >
-              Annuler le dernier masque
+              {preparationText("undoLastMask")}
             </button>
           )}
         </div>
@@ -111,7 +121,15 @@ function Picture({
         <>
           {(["left", "top", "width", "height"] as const).map((field, i) => (
             <label key={field}>
-              {["Gauche", "Haut", "Largeur", "Hauteur"][i]} · {box[field]} %
+              {
+                [
+                  preparationText("left"),
+                  preparationText("top"),
+                  preparationText("width"),
+                  preparationText("height"),
+                ][i]
+              }{" "}
+              · {tr("percent", box[field])}
               <input
                 type="range"
                 min={i < 2 ? 0 : 1}
@@ -130,10 +148,10 @@ function Picture({
           ))}
           <div className="detail-actions">
             <button className="b2 ink press" onClick={() => apply([...still.boxes, box])}>
-              Appliquer le masque
+              {preparationText("applyMask")}
             </button>
             <button className="b2 soft press" onClick={() => edit(false)}>
-              Abandonner la zone
+              {preparationText("discardArea")}
             </button>
           </div>
         </>
@@ -170,7 +188,7 @@ export default function Scenario({
     abort.current = stop;
     const failed = () => {
       setBusy(false);
-      setError("Vidéo illisible. Essaie un format reconnu par ce navigateur.");
+      setError(preparationText("videoCantReadTryFormat"));
     };
     const loaded = async () => {
       const seconds = await resolveDuration(v, stop.signal);
@@ -221,7 +239,7 @@ export default function Scenario({
       canvas.getContext("2d")!.drawImage(v, 0, 0, size.width, size.height);
       put(index, { at, canvas, boxes: [], png: output(canvas, []) });
     } catch {
-      if (!signal.aborted) setError("Image indisponible à cet instant. Choisis un autre repère.");
+      if (!signal.aborted) setError(preparationText("noImageAvailableMomentChoose"));
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -232,19 +250,21 @@ export default function Scenario({
   const summary = titles
     .map((title, i) => {
       const f = frames[i];
-      return `${title} · ${f ? formatVideoTime(f.at, true) + " · " + filename(i, f.at) : "image absente"}\n${notes[i]!.trim() || "À préciser"}`;
+      return `${title()} · ${f ? formatVideoTime(f.at, true) + " · " + filename(i, f.at) : preparationText("missingImage")}\n${notes[i]!.trim() || preparationText("specified")}`;
     })
     .join("\n\n");
   const invalid = !room || !files || notes.some((n) => !n.trim());
   return (
-    <Sheet open title="Scénario vidéo" sub="Préparation locale" onClose={onClose}>
+    <Sheet
+      open
+      title={tr("storyboard")}
+      sub={preparationText("localPreparation")}
+      onClose={onClose}
+    >
       <div className="detail-page" onChangeCapture={() => setAgreed(false)}>
-        <p>
-          La vidéo et le son restent sur cet appareil. Seules les images retenues seront transférées
-          à l’hôte si tu les ajoutes. Aucun message ne sera envoyé.
-        </p>
+        <p>{preparationText("videoSoundStayDeviceOnly")}</p>
         <label>
-          Vidéo locale
+          {preparationText("localVideo")}
           <input
             type="file"
             accept="video/*"
@@ -268,7 +288,7 @@ export default function Scenario({
         {clip && (
           <>
             <video
-              aria-label="Lecteur du scénario"
+              aria-label={preparationText("scenarioPlayer")}
               className="story-picture"
               controls
               playsInline
@@ -281,7 +301,7 @@ export default function Scenario({
               }}
             />
             <label>
-              Instant en secondes
+              {preparationText("momentSeconds")}
               <input
                 type="number"
                 step="0.01"
@@ -297,14 +317,14 @@ export default function Scenario({
               disabled={!timeOk || busy}
               onClick={() => void go(Number(time))}
             >
-              Aller à cet instant
+              {preparationText("goMoment")}
             </button>
             {titles.map((title, i) => {
               const frame = frames[i];
               return (
                 <div key={i} className="detail-card">
                   <label>
-                    {title}
+                    {title()}
                     <textarea
                       rows={2}
                       maxLength={1500}
@@ -317,7 +337,7 @@ export default function Scenario({
                     disabled={!timeOk || busy || editing !== undefined}
                     onClick={() => void go(Number(time), i)}
                   >
-                    {frame ? "Remplacer" : "Retenir"} · {title}
+                    {frame ? preparationText("replace") : tr("saveNote")} · {title()}
                   </button>
                   {frame ? (
                     <Picture
@@ -334,19 +354,15 @@ export default function Scenario({
                       go={() => void go(frame.at)}
                     />
                   ) : (
-                    <small>Image absente</small>
+                    <small>{preparationText("missingImage2")}</small>
                   )}
                 </div>
               );
             })}
-            <h4>
-              Scénario · {files} image{files > 1 ? "s" : ""}
-            </h4>
+            <h4>{preparationCount("scenarioImages", files, files)}</h4>
             <pre>{summary}</pre>
-            {!room && <p>Retire des pièces dans le brouillon pour faire de la place.</p>}
-            {invalid && (
-              <small>Complète les trois descriptions et choisis au moins une image.</small>
-            )}
+            {!room && <p>{preparationText("removeAttachmentsDraftMakeRoom")}</p>}
+            {invalid && <small>{preparationText("fillThreeDescriptionsChooseLeast")}</small>}
             <label className="check-line">
               <input
                 type="checkbox"
@@ -354,12 +370,10 @@ export default function Scenario({
                 checked={agreed}
                 onChange={(e) => setAgreed(e.target.checked)}
               />
-              J’ai vérifié les images et les masques appliqués
+              {preparationText("iCheckedImagesMasksApplied")}
             </label>
             {editing !== undefined && (
-              <p role="status">
-                Applique ou abandonne la zone en cours avant de transférer les images.
-              </p>
+              <p role="status">{preparationText("applyDiscardCurrentAreaBefore")}</p>
             )}
             <button
               className="b2 ink press"
@@ -368,16 +382,16 @@ export default function Scenario({
                 if (!appLock.locked())
                   onAdd(
                     frames.flatMap((f, i) => (f ? [file(f, i)] : [])),
-                    "Scénario vidéo\n\n" + summary,
+                    preparationText("videoScenario") + summary,
                   );
               }}
             >
-              Transférer les images et compléter le brouillon
+              {preparationText("transferImagesCompleteDraft")}
             </button>
           </>
         )}
         <button className="detail-link" onClick={onClose}>
-          Annuler
+          {tr("cancel")}
         </button>
       </div>
     </Sheet>

@@ -1,4 +1,4 @@
-import { tr } from "../i18n/text.ts";
+import { count, tr } from "../i18n/text.ts";
 import { openMissionDesk } from "../missions/open.ts";
 // What opens from the composer's « + »: the menu above it, the « Ajouter » sheet with the rest,
 // and where a new conversation is held.
@@ -410,7 +410,7 @@ export function PlusSheet(
             </span>
             <span className="tx">{tr("mcpServers")}</span>
             <span className="rt">
-              {servers > 0 ? `${servers} ${servers > 1 ? "actifs" : "actif"}` : tr("none")}
+              {servers > 0 ? count("activeServers", servers, servers) : tr("none")}
               <I n="right" s={15} />
             </span>
           </button>

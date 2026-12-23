@@ -1,11 +1,12 @@
 // The images and videos joined to the message being written: each is prepared and sent to
 // the server as soon as it is picked, and taken back if the message leaves without it.
+import { appText } from "./i18n/messages/app.ts";
 import { deletePending } from "./preparation/file-store.ts";
 import { isVideoMime, type ImageRef, MAX_VIDEO_BYTES } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { discardImage, rememberImage, uploadImage, uploadVideoFrame } from "./attachments.ts";
 import { connection, newId } from "./connection.ts";
-import { isVideoFile, prepareImage, roomFor, TOO_HEAVY_VIDEO, TOO_MANY } from "./images.ts";
+import { isVideoFile, prepareImage, roomFor, tooHeavyVideo, tooMany } from "./images.ts";
 
 export interface ImageDraft {
   key: string;
@@ -50,9 +51,7 @@ export function useImageDrafts(): ImageDrafts {
     const key = recovered.current.get(id);
     if (!key) return;
     recovered.current.delete(id);
-    void deletePending(key).catch(() =>
-      connection.notify("Copie locale à retirer depuis la file."),
-    );
+    void deletePending(key).catch(() => connection.notify(appText("localCopyRemoveQueue")));
   };
   const held = useRef<Set<string>>(new Set());
   const mounted = useRef(true);
@@ -82,7 +81,7 @@ export function useImageDrafts(): ImageDrafts {
 
   const add = (files: File[]) => {
     const room = roomFor(list.current.length, files.length);
-    if (room < files.length) connection.notify(TOO_MANY);
+    if (room < files.length) connection.notify(tooMany());
     for (const file of files.slice(0, room)) {
       const video = isVideoFile(file);
       const entry: Entry = {
@@ -99,7 +98,7 @@ export function useImageDrafts(): ImageDrafts {
         let uploadedId: string | undefined;
         try {
           if (video) {
-            if (file.size > MAX_VIDEO_BYTES) throw new Error(TOO_HEAVY_VIDEO);
+            if (file.size > MAX_VIDEO_BYTES) throw new Error(tooHeavyVideo());
             // Lazy-load the browser video extractor only when a video is actually attached.
             const { extractVideoAnalysis } = await import("./video-frames.ts");
             const analysis = await extractVideoAnalysis(file, stop.signal);
@@ -159,7 +158,7 @@ export function useImageDrafts(): ImageDrafts {
   const restore = (key: string, image: ImageRef, blob: Blob) => {
     if (!mounted.current || list.current.some((d) => d.key === key || d.image?.id === image.id))
       return;
-    if (!roomFor(list.current.length, 1)) throw new Error(TOO_MANY);
+    if (!roomFor(list.current.length, 1)) throw new Error(tooMany());
     const video = isVideoMime(image.mime);
     const entry: Entry = {
       key,

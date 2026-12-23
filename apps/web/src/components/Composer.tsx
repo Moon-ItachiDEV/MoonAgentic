@@ -1785,7 +1785,7 @@ export function Composer(props: {
       {ctxOpen && usage && !outside && (
         <div className="ctxp" role="dialog" aria-label={tr("agentContext")}>
           <div className="cxh">
-            <b>{usedShare} %</b>
+            <b>{tr("percent", usedShare)}</b>
             <span>
               {Math.round(usage.used / 1000)} {tr("tokensOf")} {Math.round(usage.size / 1000)}{" "}
               {tr("tokensK")}

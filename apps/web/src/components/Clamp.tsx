@@ -1,3 +1,5 @@
+import { appText } from "../i18n/messages/app.ts";
+import { tr } from "../i18n/text.ts";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 /** A long text cut to its first lines, opened on demand. */
@@ -26,7 +28,7 @@ export function Clamp({ children }: { children: ReactNode }) {
       </div>
       {(long || open) && (
         <button className="lnk sm clamp-more" onClick={() => setOpen((o) => !o)}>
-          {open ? "Voir moins" : "Voir plus"}
+          {open ? tr("less") : appText("seeMore")}
         </button>
       )}
     </>

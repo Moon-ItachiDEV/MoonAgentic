@@ -1,3 +1,6 @@
+import { scheduleText } from "../i18n/messages/server.ts";
+import { botsText } from "../i18n/messages/bots.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 // The sheets over the bots' pages: make a bot (as in his video) or change its look, the
 // templates, about the hidden ones, a routine's runs, a bot's library, settings and section.
@@ -26,13 +29,13 @@ import type { MascotApi } from "./motion.ts";
 import { COLORS, shapes, tintOf } from "./shapes.ts";
 import { failed, notify } from "./toast.ts";
 
-const ACCESS: Record<BotAccess, [label: string, icon: IconName]> = {
-  terminal: ["Terminal", "code"],
-  files: ["Fichiers", "folder"],
-  web: ["Web", "search"],
-  browser: ["Navigateur", "ext"],
-  computer: ["Contrôle du PC", "target"],
-  moonagentic: ["MoonAgentic", "moon"],
+const ACCESS: Record<BotAccess, [label: () => string, icon: IconName]> = {
+  terminal: [() => "Terminal", "code"],
+  files: [() => tr("files"), "folder"],
+  web: [() => "Web", "search"],
+  browser: [() => botsText("accessBrowser"), "ext"],
+  computer: [() => botsText("accessComputer"), "target"],
+  moonagentic: [() => "MoonAgentic", "moon"],
 };
 
 const update = (botId: string, change: Record<string, unknown>) =>
@@ -57,7 +60,7 @@ export function BotSheets(props: { env: BotsEnv; sheet: BotSheet | null; onClose
   const secBot = sec && botById(env, sec.botId);
   return (
     <>
-      <Sheet open={!!made} onClose={onClose} label="Créer un nouveau bot" className="btsh">
+      <Sheet open={!!made} onClose={onClose} label={botsText("createNewBot")} className="btsh">
         {made && (
           <LookSheet
             key={made.template?.id ?? "new"}
@@ -67,7 +70,7 @@ export function BotSheets(props: { env: BotsEnv; sheet: BotSheet | null; onClose
           />
         )}
       </Sheet>
-      <Sheet open={!!editBot} onClose={onClose} label="Modifier le bot" className="btsh">
+      <Sheet open={!!editBot} onClose={onClose} label={botsText("editBot")} className="btsh">
         {editBot && (
           <LookSheet
             key={editBot.id}
@@ -78,7 +81,7 @@ export function BotSheets(props: { env: BotsEnv; sheet: BotSheet | null; onClose
           />
         )}
       </Sheet>
-      <Sheet open={!!is("tpl")} onClose={onClose} label="Modèles de bots" className="btsh">
+      <Sheet open={!!is("tpl")} onClose={onClose} label={tr("botTemplates")} className="btsh">
         {is("tpl") && (
           <TemplatesSheet
             env={env}
@@ -87,15 +90,10 @@ export function BotSheets(props: { env: BotsEnv; sheet: BotSheet | null; onClose
           />
         )}
       </Sheet>
-      <Sheet
-        open={!!is("hidinfo")}
-        onClose={onClose}
-        label="À propos des discussions masquées"
-        className="btsh"
-      >
+      <Sheet open={!!is("hidinfo")} onClose={onClose} label={tr("aboutHidden")} className="btsh">
         {is("hidinfo") && <HiddenInfo onClose={onClose} />}
       </Sheet>
-      <Sheet open={!!hist} onClose={onClose} title="Historique" tall>
+      <Sheet open={!!hist} onClose={onClose} title={botsText("history")} tall>
         {hist && <History env={env} botId={hist.botId} routineId={hist.routineId} />}
       </Sheet>
       {/* Its own sheet: its pages turn inside it, and it keeps its bot while it closes. */}
@@ -175,7 +173,7 @@ function LookSheet(props: {
       });
       props.onClose();
       if (id) env.go({ v: "chat", botId: id });
-      notify(`${final} est créé`);
+      notify(botsText("created", final));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -184,10 +182,10 @@ function LookSheet(props: {
   return (
     <div className="bnw" style={tintOf(color) as CSSProperties}>
       <div className="bnh">
-        <button className="gb glass press" aria-label="Fermer" onClick={props.onClose}>
+        <button className="gb glass press" aria-label={tr("close")} onClick={props.onClose}>
           <Bzi n="x" />
         </button>
-        <h3>{bot ? "Modifier le bot" : "Créer un nouveau bot"}</h3>
+        <h3>{bot ? botsText("editBot") : botsText("createNewBot")}</h3>
       </div>
       <div className="bnhero">
         <BotMascot
@@ -204,10 +202,10 @@ function LookSheet(props: {
         ref={field}
         className="bnname"
         value={name}
-        placeholder="Nommez votre bot"
+        placeholder={botsText("nameBot")}
         autoComplete="off"
         maxLength={20}
-        aria-label="Nom du bot"
+        aria-label={botsText("botName")}
         enterKeyHint="done"
         disabled={busy}
         onChange={(e) => {
@@ -235,7 +233,7 @@ function LookSheet(props: {
             key={s.id}
             className="press"
             aria-pressed={shape === s.id}
-            aria-label={s.label}
+            aria-label={s.label()}
             onClick={() => {
               setShape(s.id);
               navigator.vibrate?.(5);
@@ -251,7 +249,7 @@ function LookSheet(props: {
             key={id}
             className="press"
             aria-pressed={color === id}
-            aria-label={label}
+            aria-label={label()}
             style={{ "--bc": `var(--bk-${id})` } as CSSProperties}
             onClick={() => {
               setColor(id);
@@ -267,7 +265,7 @@ function LookSheet(props: {
         </p>
       )}
       <button className="bngo press" disabled={!clean || busy} onClick={() => void save()}>
-        {bot ? "Enregistrer" : "Créer"}
+        {bot ? botsText("save") : botsText("create")}
       </button>
     </div>
   );
@@ -305,10 +303,10 @@ function TemplatesSheet(props: {
   return (
     <div className="bnw inf">
       <div className="bnh l">
-        <button className="gb glass press" aria-label="Fermer" onClick={props.onClose}>
+        <button className="gb glass press" aria-label={tr("close")} onClick={props.onClose}>
           <Bzi n="x" />
         </button>
-        <h3>Modèles de bots</h3>
+        <h3>{tr("botTemplates")}</h3>
       </div>
       {ours.length > 0 && (
         <div className="bzifc">
@@ -319,18 +317,18 @@ function TemplatesSheet(props: {
       )}
       {mine.length > 0 && (
         <>
-          <div className="bzlabt">Mes modèles</div>
+          <div className="bzlabt">{botsText("myTemplates")}</div>
           <div className="bzifc">
             {mine.map((t) => (
               <div key={t.id} className="bzifw">
                 {card(t)}
                 <button
-                  aria-label={`Retirer le modèle ${t.name}`}
+                  aria-label={botsText("removeTemplate", t.name)}
                   onClick={() =>
                     props.env.confirm({
-                      title: `Retirer le modèle « ${t.name} » ?`,
-                      text: "Les bots déjà faits avec lui restent.",
-                      action: "Retirer",
+                      title: botsText("removeTemplate2", t.name),
+                      text: botsText("botsAlreadyMadeStay"),
+                      action: tr("remove"),
                       run: async () => {
                         await connection.request({
                           type: "bot.templateDelete",
@@ -368,27 +366,19 @@ function HiddenInfo(props: { onClose: () => void }) {
   return (
     <div className="bnw inf">
       <div className="bnh l">
-        <button className="gb glass press" aria-label="Fermer" onClick={props.onClose}>
+        <button className="gb glass press" aria-label={tr("close")} onClick={props.onClose}>
           <Bzi n="x" />
         </button>
-        <h3>À propos des discussions masquées</h3>
+        <h3>{tr("aboutHidden")}</h3>
       </div>
       <div className="bzifc">
-        {it(
-          "ok",
-          "Ils restent actifs",
-          "Un bot masqué continue de fonctionner et garde tout son historique.",
-        )}
+        {it("ok", botsText("theyStayActive"), botsText("hiddenBotKeepsWorkingKeeps"))}
         {it(
           "eyeoff",
-          "Seule la liste des discussions change",
-          "Masquer un bot le retire de la liste des discussions. Rien n'est supprimé.",
+          botsText("onlyConversationListChanges"),
+          botsText("hidingBotRemovesConversationList"),
         )}
-        {it(
-          "undo",
-          "Réaffichage possible à tout moment",
-          "Touche « Ne plus masquer » à côté d'un bot masqué pour le remettre dans la liste des discussions.",
-        )}
+        {it("undo", botsText("showAgainAnyTime"), botsText("tapUnhideNextHiddenBot"))}
       </div>
     </div>
   );
@@ -408,13 +398,13 @@ function History(props: { env: BotsEnv; botId: string; routineId: string }) {
           {runs.map((r) => (
             <div key={r.at} className="it ro">
               <span className="tx">{runLabel(r.at)}</span>
-              <span className="rt">{r.failed ? `Échec · ${r.summary}` : r.summary}</span>
+              <span className="rt">{r.failed ? botsText("failed2", r.summary) : r.summary}</span>
             </div>
           ))}
         </div>
       ) : (
         <p className="bzcap" style={{ margin: "6px 4px 20px" }}>
-          Pas encore lancée.
+          {botsText("notRunYet")}
         </p>
       )}
     </div>
@@ -457,7 +447,7 @@ function Library(props: { bot?: Bot; open: boolean; onClose: () => void }) {
     <Sheet
       open={shownNow && !!bot}
       onClose={props.onClose}
-      title={shown ? shown.name : "Bibliothèque"}
+      title={shown ? shown.name : tr("library")}
       {...(!shown && files?.folder ? { sub: files.folder } : {})}
       {...(shown ? { onBack: () => setOpened(undefined) } : {})}
       tall
@@ -476,11 +466,11 @@ function Library(props: { bot?: Bot; open: boolean; onClose: () => void }) {
                 <img src={shown.url} alt={shown.name} />
               ) : shown.url ? (
                 <a className="b2 press" href={shown.url} target="_blank" rel="noreferrer">
-                  Ouvrir
+                  {tr("open")}
                 </a>
               ) : (
                 <p className="bzcap" style={{ margin: "6px 4px 20px" }}>
-                  Ce fichier ne s'ouvre pas ici : il est dans le dossier de {bot.name} sur le PC.
+                  {botsText("fileDoesntOpenHereS", bot.name)}
                 </p>
               )}
             </div>
@@ -506,7 +496,7 @@ function Library(props: { bot?: Bot; open: boolean; onClose: () => void }) {
           ) : (
             files && (
               <p className="bzcap" style={{ margin: "6px 4px 20px" }}>
-                Les fichiers que {bot.name} écrit arrivent ici.
+                {botsText("filesWritesAppearHere", bot.name)}
               </p>
             )
           )}
@@ -547,7 +537,7 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
   const full = thread?.permissionMode === "full";
   const savePersonality = () => {
     if (personality.trim() === bot.personality.trim()) return;
-    update(bot.id, { personality }).then(() => notify("Personnalité enregistrée"), failed);
+    update(bot.id, { personality }).then(() => notify(botsText("personalitySaved")), failed);
   };
   const row = (label: string, right: React.ReactNode) => (
     <div className="it ro">
@@ -557,7 +547,7 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
   );
   return (
     <div className="sbody bnw set bzset" style={tintOf(bot.color) as CSSProperties}>
-      <div className="gl2">Modèle</div>
+      <div className="gl2">{tr("model")}</div>
       {models.length ? (
         <div className="chips wrap">
           {models.map((m) => (
@@ -572,26 +562,27 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
         </div>
       ) : (
         <p className="bzcap" style={{ margin: "0 4px 22px" }}>
-          Hermes n'a pas encore donné ses modèles.
+          {botsText("hermesHasntGivenModelsYet")}
         </p>
       )}
-      <div className="gl2">Personnalité</div>
+      <div className="gl2">{botsText("personality")}</div>
       <div className="bpi">
         <textarea
           className="sta"
           rows={3}
           value={personality}
           maxLength={4000}
-          placeholder="Fait la veille sur le web et me résume ce qui compte"
-          aria-label="Personnalité"
+          placeholder={botsText("keepsWatchWebSumsUp")}
+          aria-label={botsText("personality")}
           onChange={(e) => setPersonality(e.target.value)}
           onBlur={savePersonality}
         />
       </div>
-      <div className="gl2">Ce qu'il peut utiliser</div>
+      <div className="gl2">{botsText("whatCanUse")}</div>
       <div className="ins">
         {BOT_ACCESSES.map((access) => {
-          const [label, icon] = ACCESS[access];
+          const [name, icon] = ACCESS[access];
+          const label = name();
           const on = bot.accesses.includes(access);
           return (
             <div key={access} className="it ro">
@@ -619,17 +610,17 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
       </div>
       {bot.main && (
         <p className="bzcap" style={{ margin: "-12px 4px 22px" }}>
-          Les autres accès de Hermes se règlent dans Hermes : ils valent aussi pour Discord.
+          {botsText("hermessOtherAccessSetHermes")}
         </p>
       )}
-      <div className="gl2">Autorisations</div>
+      <div className="gl2">{botsText("permissions")}</div>
       <div className="seg">
         <button
           aria-pressed={!full}
           onClick={() => update(bot.id, { permission: "ask" }).catch(failed)}
         >
           <I n="hand" s={16} />
-          Me demander
+          {botsText("askMe")}
         </button>
         <button
           className="f"
@@ -637,7 +628,7 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
           onClick={() => update(bot.id, { permission: "full" }).catch(failed)}
         >
           <I n="bolt" s={16} />
-          Accès complet
+          {tr("fullAccess")}
         </button>
       </div>
       {routines.length > 0 && (
@@ -645,16 +636,18 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
           <div className="gl2">Routines</div>
           <div className="ins">
             {routines.map((r) => (
-              <div key={r.id}>{row(r.name, <span className="rt">{r.when}</span>)}</div>
+              <div key={r.id}>
+                {row(r.name, <span className="rt">{scheduleText(r.when)}</span>)}
+              </div>
             ))}
           </div>
         </>
       )}
-      <div className="gl2">Sur le PC</div>
+      <div className="gl2">{botsText("pc")}</div>
       <div className="ins">
-        {row("Tourne sur", <span className="rt">{pc?.host ?? "…"}</span>)}
+        {row(botsText("runs"), <span className="rt">{pc?.host ?? "…"}</span>)}
         {row(
-          "Profil Hermes",
+          botsText("hermesProfile"),
           <span className="rt">
             <span className="mono">{bot.profile}</span>
           </span>,
@@ -663,9 +656,9 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
           row(
             "Discord",
             env.hermes?.gateway?.running ? (
-              <span className="okp">Connecté</span>
+              <span className="okp">{tr("connected")}</span>
             ) : (
-              <span className="rt">{env.hermes?.gateway ? "Arrêté" : "…"}</span>
+              <span className="rt">{env.hermes?.gateway ? tr("stopped") : "…"}</span>
             ),
           )}
       </div>
@@ -677,14 +670,14 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
       {bot.main ? (
         <div className="ins">
           <button className="it" onClick={() => env.openSettings("hermes")}>
-            <span className="tx">Réglages de Hermes</span>
+            <span className="tx">{tr("hermesSettings")}</span>
             <I n="right" s={15} />
           </button>
         </div>
       ) : (
         <div className="ins">
           <button className="it dng" onClick={props.onDelete}>
-            <span className="tx">Supprimer ce bot</span>
+            <span className="tx">{botsText("deleteBot")}</span>
           </button>
         </div>
       )}
@@ -702,7 +695,9 @@ function Section(props: { env: BotsEnv; bot: Bot; onDone: () => void }) {
   const [name, setName] = useState("");
   const put = (section: string | null) => {
     update(bot.id, { section })
-      .then(() => notify(section ? `${bot.name} rangé dans « ${section} »` : "Section retirée"))
+      .then(() =>
+        notify(section ? botsText("moved", bot.name, section) : botsText("sectionRemoved")),
+      )
       .catch(failed);
     props.onDone();
   };
@@ -713,8 +708,8 @@ function Section(props: { env: BotsEnv; bot: Bot; onDone: () => void }) {
         <input
           value={name}
           maxLength={40}
-          placeholder="Nom de la section"
-          aria-label="Nom de la nouvelle section"
+          placeholder={botsText("sectionName")}
+          aria-label={botsText("newSectionName")}
           autoComplete="off"
           enterKeyHint="done"
           onChange={(e) => setName(e.target.value)}
@@ -737,11 +732,11 @@ function Section(props: { env: BotsEnv; bot: Bot; onDone: () => void }) {
       )}
       <div className="cfa">
         <button className="b2 press" disabled={!clean} onClick={() => put(clean)}>
-          Créer la section
+          {botsText("createSection")}
         </button>
         {bot.section && (
           <button className="b2 soft press" onClick={() => put(null)}>
-            Retirer de « {bot.section} »
+            {botsText("remove", bot.section)}
           </button>
         )}
       </div>

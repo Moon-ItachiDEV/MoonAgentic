@@ -1,6 +1,7 @@
 // Frontend crash forwarding and diagnostic export helpers: captures uncaught browser/React
 // errors (throttled and deduplicated) so the server writes them into the daily log, and
 // provides clipboard copy (with HTTP fallback for LAN phones) plus .txt download.
+import { appText } from "./i18n/messages/app.ts";
 import { connection } from "./connection.ts";
 
 export interface UiErrorReport {
@@ -23,7 +24,7 @@ export function normalizeUiError(
   let message: string;
   let stack: string | undefined;
   if (error instanceof Error) {
-    message = error.message || error.name || "Erreur inconnue";
+    message = error.message || error.name || appText("unknownError");
     stack = error.stack;
   } else if (typeof error === "string") {
     message = error;
@@ -169,7 +170,7 @@ export function installGlobalErrorHandlers(): void {
   );
   window.addEventListener("vite:preloadError", (event: Event) => {
     const payload = (event as CustomEvent).detail ?? (event as { payload?: unknown }).payload;
-    reportUiError("chunk", payload ?? "Échec de chargement d'un module");
+    reportUiError("chunk", payload ?? appText("moduleFailedLoad"));
   });
   window.addEventListener("unhandledrejection", (event: PromiseRejectionEvent) => {
     reportUiError("promise", event.reason);

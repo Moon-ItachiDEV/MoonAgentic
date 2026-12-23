@@ -1,3 +1,4 @@
+import { botsText } from "../i18n/messages/bots.ts";
 // « Scanner » in a bot's « + »: the photo of a page, made to read like a scan. A web page cannot
 // open the phone's own document scanner, so the paper is evened out here: how bright it is is
 // measured all over the photo, its shadows are lifted to white, and the ink keeps its place and
@@ -203,7 +204,7 @@ export async function scanOf(file: File, at: Date = new Date()): Promise<File> {
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) throw new Error("Pas de dessin possible dans ce navigateur.");
+    if (!context) throw new Error(botsText("browserCantDrawImages"));
     context.fillStyle = "#fff";
     context.fillRect(0, 0, width, height);
     context.drawImage(bitmap, 0, 0, width, height);
@@ -213,7 +214,7 @@ export async function scanOf(file: File, at: Date = new Date()): Promise<File> {
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", SCAN_QUALITY),
     );
-    if (!blob) throw new Error("Le scan n'a pas pu être fait.");
+    if (!blob) throw new Error(botsText("scanCouldntDone"));
     return new File([blob], scanName(at), { type: "image/jpeg", lastModified: at.getTime() });
   } finally {
     bitmap.close();

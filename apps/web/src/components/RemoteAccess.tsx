@@ -1,3 +1,5 @@
+import { settingsText } from "../i18n/messages/settings.ts";
+import { tr } from "../i18n/text.ts";
 import { region, date as calendarDate } from "../i18n/locale.ts";
 import type {
   RemoteAccess as Access,
@@ -65,7 +67,7 @@ function QrCode({ text }: { text: string }) {
       viewBox={`0 0 ${size} ${size}`}
       shapeRendering="crispEdges"
       role="img"
-      aria-label="QR code d'appairage"
+      aria-label={settingsText("pairingQrCode")}
     >
       <path d={path} fill="currentColor" />
     </svg>
@@ -77,12 +79,13 @@ const ONLINE_MS = 5 * 60_000;
 
 /** How an address reaches this computer, in a few plain words. */
 function addressWords(address: RemoteAddressInfo): { text: string; warn?: true } {
-  if (address.public) return { text: "Ouverte à tout Internet par Funnel", warn: true };
+  if (address.public) return { text: settingsText("openWholeInternetThroughFunnel"), warn: true };
   if (address.kind === "tailscale-https") {
-    return { text: "Passe par Tailscale, chiffrée de bout en bout" };
+    return { text: settingsText("goesThroughTailscaleEncryptedEnd") };
   }
-  if (address.kind === "tailscale") return { text: "Passe par Tailscale, sans HTTPS" };
-  return { text: "Réseau local, sans chiffrement", warn: true };
+  if (address.kind === "tailscale")
+    return { text: settingsText("goesThroughTailscaleWithoutHttps") };
+  return { text: settingsText("localNetworkNotEncrypted"), warn: true };
 }
 
 /**
@@ -182,18 +185,18 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
   const seenAt = Date.now();
   return (
     <>
-      <PrefSection title="Adresse">
+      <PrefSection title={settingsText("address")}>
         {!access ? (
           <div className="it ro">
-            <span className="tx">{error ?? "Recherche…"}</span>
+            <span className="tx">{error ?? tr("finding")}</span>
           </div>
         ) : address && where ? (
           access.addresses.length > 1 ? (
             <>
               <ChoiceRow
-                title="Adresse"
+                title={settingsText("address")}
                 text={where.text}
-                label="Adresse distante"
+                label={settingsText("remoteAddress")}
                 value={address.url}
                 shown={address.url.replace(/^https?:\/\//, "")}
                 choices={access.addresses.map((a) => ({
@@ -210,15 +213,15 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 </span>
                 <button
                   className="mini press pfadd"
-                  aria-label="Copier l'adresse"
+                  aria-label={settingsText("copyAddress")}
                   onClick={() => copy(address.url)}
                 >
                   <I n="copies" s={14} />
                   {copied === "ok" && !pairing
-                    ? "Copiée"
+                    ? settingsText("copied")
                     : copied === "failed" && !pairing
-                      ? "Impossible"
-                      : "Copier"}
+                      ? settingsText("impossible")
+                      : tr("copy")}
                 </button>
               </div>
             </>
@@ -230,23 +233,23 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
               </span>
               <button
                 className="mini press pfadd"
-                aria-label="Copier l'adresse"
+                aria-label={settingsText("copyAddress")}
                 onClick={() => copy(address.url)}
               >
                 <I n="copies" s={14} />
                 {copied === "ok" && !pairing
-                  ? "Copiée"
+                  ? settingsText("copied")
                   : copied === "failed" && !pairing
-                    ? "Impossible"
-                    : "Copier"}
+                    ? settingsText("impossible")
+                    : tr("copy")}
               </button>
             </div>
           )
         ) : (
           <div className="it ro">
             <span className="tx">
-              <span>Aucune</span>
-              <small>MoonAgentic n'est joignable que depuis cet ordinateur pour l'instant</small>
+              <span>{tr("noneFeminine")}</span>
+              <small>{settingsText("moonagenticCanOnlyReachedComputer")}</small>
             </span>
           </div>
         )}
@@ -255,12 +258,12 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
             <span className="tx">
               <small>
                 {address
-                  ? "Une meilleure adresse est possible"
-                  : "Une fois prête, elle s'affiche ici"}
+                  ? settingsText("betterAddressPossible")
+                  : settingsText("onceReadyAppearsHere")}
               </small>
             </span>
             <button className="mini press" disabled={loading} onClick={load}>
-              {loading ? "Recherche…" : "Actualiser"}
+              {loading ? tr("finding") : tr("refresh")}
             </button>
           </div>
         )}
@@ -273,7 +276,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
         )}
       </PrefSection>
       {advice && (
-        <PrefSection title={address ? "Aller plus loin" : "Pour l'activer"}>
+        <PrefSection title={address ? settingsText("goFurther") : settingsText("turn2")}>
           <div className="it ro">
             <span className="tx">
               <small>{advice.text}</small>
@@ -282,7 +285,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
           {advice.command && (
             <button
               className="it"
-              aria-label={`Copier la commande ${advice.command}`}
+              aria-label={settingsText("copyCommand", advice.command)}
               onClick={() => copy(advice.command!)}
             >
               <span className="tx mono">{advice.command}</span>
@@ -295,7 +298,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
         <div className="ins">
           <div className="it ro">
             <span className="tx">
-              Appareils
+              {settingsText("devices")}
               <small className="mer">{devicesError}</small>
             </span>
           </div>
@@ -305,26 +308,26 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
         <div className="ins">
           <div className="it ro">
             <span className="tx">
-              Cet appareil
+              {tr("thisDevice")}
               {install && <small>{install}</small>}
             </span>
-            <span className="okp">Appairé</span>
+            <span className="okp">{settingsText("paired")}</span>
           </div>
         </div>
       )}
       {owner && (
         <>
           <PrefSection
-            title="Appareils appairés"
+            title={settingsText("pairedDevices")}
             action={
               address ? (
                 <button
                   className="mini press pfadd"
-                  aria-label="Appairer un appareil"
+                  aria-label={settingsText("pairDevice")}
                   onClick={startPairing}
                 >
                   <I n="plus" s={14} />
-                  Appairer
+                  {settingsText("pair")}
                 </button>
               ) : undefined
             }
@@ -333,14 +336,14 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
               className="it"
               onClick={() => navigate({ name: "settings", section: "privacy" })}
             >
-              <span className="tx">Accès, expirations et reçus de retrait</span>
+              <span className="tx">{settingsText("accessExpiryRemovalReceipts")}</span>
               <I n="right" s={15} />
             </button>
             {devices.length === 0 && (
               <div className="it ro">
                 <span className="tx">
-                  Aucun pour l'instant
-                  <small>Ton téléphone se relie en scannant un code, rien à taper.</small>
+                  {tr("noneYet")}
+                  <small>{settingsText("phoneConnectsScanningCodeNothing")}</small>
                 </span>
               </div>
             )}
@@ -353,12 +356,12 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 <button
                   key={d.id}
                   className="it"
-                  aria-label={`Révoquer ${d.name}`}
+                  aria-label={settingsText("revoke", d.name)}
                   onClick={() =>
                     setConfirm({
-                      title: `Révoquer « ${d.name} » ?`,
-                      text: "Il devra être appairé à nouveau",
-                      action: "Révoquer",
+                      title: settingsText("revoke2", d.name),
+                      text: settingsText("willHavePairedAgain"),
+                      action: settingsText("revoke3"),
                       run: async () => setDevices(await connection.revokeDevice(d.id)),
                     })
                   }
@@ -366,21 +369,23 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                   <span className="tx">
                     {d.name}
                     <small>
-                      {d.expiresAt && <>Expire le {calendarDate(d.expiresAt)} · </>}
-                      Appairé le{" "}
-                      {new Date(d.createdAt).toLocaleDateString(region(), {
-                        day: "numeric",
-                        month: "long",
-                      })}
+                      {d.expiresAt && <>{settingsText("expires2", calendarDate(d.expiresAt))}</>}
+                      {settingsText(
+                        "paired2",
+                        new Date(d.createdAt).toLocaleDateString(region(), {
+                          day: "numeric",
+                          month: "long",
+                        }),
+                      )}
                     </small>
                   </span>
                   <span className="rt">
                     {online ? (
-                      <span className="dvon">En ligne</span>
+                      <span className="dvon">{settingsText("online")}</span>
                     ) : d.lastSeen ? (
-                      `Vu ${seenAgo(d.lastSeen, seenAt)}`
+                      settingsText("seenAt", seenAgo(d.lastSeen, seenAt))
                     ) : (
-                      "Pas encore venu"
+                      settingsText("notHereYet")
                     )}
                     <I n="right" s={15} />
                   </span>
@@ -397,7 +402,9 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                   Hermes
                   <small>
                     Discord
-                    {hermes.lastSeen ? ` · vu ${seenAgo(hermes.lastSeen, seenAt)}` : ""}
+                    {hermes.lastSeen
+                      ? settingsText("seenSuffix", seenAgo(hermes.lastSeen, seenAt))
+                      : ""}
                   </small>
                 </span>
                 <span className="rt">
@@ -418,19 +425,16 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
               className="it dng"
               onClick={() =>
                 setConfirm({
-                  title: "Renouveler le jeton ?",
-                  text: "Les autres fenêtres ouvertes avec l'ancien lien sont déconnectées. Les appareils appairés gardent leur accès.",
-                  action: "Renouveler",
+                  title: settingsText("renewToken2"),
+                  text: settingsText("otherWindowsOpenedOldLink"),
+                  action: settingsText("renew"),
                   run: async () => void (await connection.renewToken()),
                 })
               }
             >
               <span className="tx">
-                Renouveler le jeton de cet ordinateur
-                <small>
-                  Si tu crois que ton lien a circulé : les vieilles fenêtres se déconnectent, tes
-                  appareils restent reliés.
-                </small>
+                {settingsText("renewComputersToken")}
+                <small>{settingsText("ifThinkLinkHasSpread")}</small>
               </span>
             </button>
           </div>
@@ -442,7 +446,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
           setPairing(null);
           setJustPaired(null);
         }}
-        title="Appairer un appareil"
+        title={settingsText("pairDevice")}
       >
         <div className="sbody">
           {pairing && link ? (
@@ -451,22 +455,25 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 <div className="qrc">
                   <QrCode text={link} />
                 </div>
-                <code className="pcode" aria-label="Code d'appairage">
+                <code className="pcode" aria-label={settingsText("pairingCode")}>
                   {shownCode(pairing.code)}
                 </code>
                 <span className="ppill">
                   <Glyph />
-                  En attente · {Math.max(0, Math.ceil((pairing.expiresAt - now) / 60_000))} min
+                  {settingsText(
+                    "waitingMin",
+                    Math.max(0, Math.ceil((pairing.expiresAt - now) / 60_000)),
+                  )}
                 </span>
               </div>
               <div className="rva">
                 <button className="b2 soft press" onClick={() => copy(link)}>
                   <I n="copies" s={16} />
                   {copied === "ok"
-                    ? "Copié"
+                    ? tr("copied")
                     : copied === "failed"
-                      ? "Copie impossible"
-                      : "Copier le lien"}
+                      ? settingsText("couldntCopy")
+                      : settingsText("copyLink")}
                 </button>
                 {canShare && (
                   <button
@@ -474,7 +481,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                     onClick={() => void navigator.share({ url: link }).catch(() => undefined)}
                   >
                     <I n="share" s={16} />
-                    Partager
+                    {settingsText("share")}
                   </button>
                 )}
               </div>
@@ -485,7 +492,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 <span className="pokc">
                   <I n="check" s={30} />
                 </span>
-                <b>{justPaired} appairé</b>
+                <b>{settingsText("paired3", justPaired)}</b>
               </div>
             )
           )}

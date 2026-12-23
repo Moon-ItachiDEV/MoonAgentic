@@ -1,5 +1,9 @@
+import { scheduleText } from "../i18n/messages/server.ts";
+import { useLocale } from "../i18n/locale.ts";
 // A bot's conversation: what the user and the bot said, the other bots' messages, the cards of
 // its missions and routines, and its field, which takes text, voice, photos and files.
+import { botsText, botsCount } from "../i18n/messages/bots.ts";
+import { tr } from "../i18n/text.ts";
 import { queueRevision, type Bot, type Item, type Thread } from "@moonagentic/protocol";
 import {
   type CSSProperties,
@@ -386,7 +390,7 @@ function ChatBody(props: {
   const send = (): boolean => {
     const words = value.trim();
     if (images.sending || uploading) {
-      notify("Attends la fin de l'envoi des fichiers.");
+      notify(botsText("waitUntilFilesSent"));
       return false;
     }
     const text = [words, filesLine(files.flatMap((f) => (f.sent ? [f.sent.path] : [])))]
@@ -396,7 +400,7 @@ function ChatBody(props: {
     if (!text && !pictures.length) return false;
     if (busy) {
       if (pictures.length) {
-        notify("Les photos partent à la fin de sa réponse : envoie-les dans un instant.");
+        notify(botsText("photosSentOnceReplyFinished"));
         return false;
       }
       connection
@@ -460,7 +464,7 @@ function ChatBody(props: {
         if (transcript) setVoiceSheet({ mode: "review", transcript });
       },
     });
-    if (!started) return notify("La dictée n'est pas possible dans ce navigateur.");
+    if (!started) return notify(botsText("dictationIsntAvailableBrowser"));
     dictation.current = started;
     setRec({ levels: [], heard: "" });
     navigator.vibrate?.(6);
@@ -488,7 +492,7 @@ function ChatBody(props: {
     }
     if (voice) listen();
   };
-  const suggestion = bot.suggestion?.trim() || "Que sais-tu faire ?";
+  const suggestion = bot.suggestion?.trim() || botsText("whatCanDo");
   const suggest = focused && !value && !full && !rec && !find;
 
   /* ---------- Draw ---------- */
@@ -499,12 +503,12 @@ function ChatBody(props: {
       <div className="bzfade" />
       {find === null ? (
         <div className="bztop">
-          <button className="gb glass press" aria-label="Retour" onClick={env.back}>
+          <button className="gb glass press" aria-label={tr("back")} onClick={env.back}>
             <I n="left" s={22} />
           </button>
           <button
             className="bzwho glass press"
-            aria-label={`Profil de ${bot.name}`}
+            aria-label={botsText("sProfile", bot.name)}
             onClick={() =>
               env.go({ v: "profile", botId: bot.id, ...(view.from ? { from: view.from } : {}) })
             }
@@ -528,8 +532,8 @@ function ChatBody(props: {
               ref={findField}
               type="search"
               value={find}
-              placeholder={`Rechercher dans ${bot.name}`}
-              aria-label="Rechercher dans la conversation"
+              placeholder={botsText("search", bot.name)}
+              aria-label={tr("searchInside")}
               autoComplete="off"
               enterKeyHint="search"
               onChange={(e) => {
@@ -547,12 +551,8 @@ function ChatBody(props: {
                 if (e.key === "Enter" && hits?.[0]) jump(hits[0].itemId);
               }}
             />
-            {hits && (
-              <small>
-                {hits.length} résultat{hits.length > 1 ? "s" : ""}
-              </small>
-            )}
-            <button aria-label="Fermer la recherche" onClick={() => setFind(null)}>
+            {hits && <small>{botsCount("results", hits.length, hits.length)}</small>}
+            <button aria-label={tr("closeSearch")} onClick={() => setFind(null)}>
               <Bzi n="x" />
             </button>
           </label>
@@ -561,12 +561,12 @@ function ChatBody(props: {
       {messageQuery && (!online || searchFailed) && (
         <div className="bzhits" role="status">
           {!online ? (
-            <p>Hors ligne. La recherche reprendra à la reconnexion.</p>
+            <p>{botsText("offlineSearchWillResumeOnce")}</p>
           ) : (
             <>
-              <p>La recherche a échoué.</p>
+              <p>{botsText("searchFailed")}</p>
               <button type="button" onClick={retrySearch}>
-                Réessayer
+                {tr("retry")}
               </button>
             </>
           )}
@@ -574,22 +574,22 @@ function ChatBody(props: {
       )}
       {tooLong && (
         <div className="bzhits" role="status">
-          <p>Recherche trop longue. Limite de 200 caractères.</p>
+          <p>{botsText("searchTooLongLimit200")}</p>
         </div>
       )}
       {find !== null && hitsShown && hits && (
-        <div className="bzhits" role="listbox" aria-label="Résultats">
+        <div className="bzhits" role="listbox" aria-label={tr("results")}>
           {hits.length ? (
             hits.map((h) => (
               <button key={h.itemId} role="option" onClick={() => jump(h.itemId)}>
-                <b>{h.kind === "user" ? "Toi" : bot.name}</b>
+                <b>{h.kind === "user" ? tr("you") : bot.name}</b>
                 <span>
                   <Marked text={h.snippet} query={q} />
                 </span>
               </button>
             ))
           ) : (
-            <p>Rien dans cette conversation.</p>
+            <p>{botsText("nothingConversation")}</p>
           )}
         </div>
       )}
@@ -597,7 +597,7 @@ function ChatBody(props: {
         <div className="bzcol">
           {earlier > 0 && (
             <button ref={more} className="bzmore" onClick={() => loadEarlier()}>
-              Messages précédents
+              {botsText("earlierMessages")}
             </button>
           )}
           {entries.map((entry) => (
@@ -618,7 +618,7 @@ function ChatBody(props: {
             <div key={q.id} className="bzmw">
               <div className="bzm mine q">{q.text}</div>
               <span className="bzqx">
-                En attente ·
+                {botsText("waiting")}
                 <button
                   onClick={() =>
                     connection
@@ -633,7 +633,7 @@ function ChatBody(props: {
                       .catch(failed)
                   }
                 >
-                  Retirer
+                  {tr("remove")}
                 </button>
               </span>
             </div>
@@ -645,11 +645,11 @@ function ChatBody(props: {
           )}
           {thread.status === "error" && (
             <div className="bzerr" role="alert">
-              {thread.error ?? `${bot.name} s'est arrêté.`}
+              {thread.error ?? botsText("stopped", bot.name)}
               <button
                 onClick={() => connection.send({ type: "thread.resume", threadId: thread.id })}
               >
-                Réessayer
+                {tr("retry")}
               </button>
             </div>
           )}
@@ -657,11 +657,12 @@ function ChatBody(props: {
             <div className={`bzsetup${bot.setup.state === "failed" ? " ko" : ""}`} role="status">
               {bot.setup.state === "making" ? (
                 <span>
-                  <b>{bot.name}</b> se prépare sur le PC…
+                  <b>{bot.name}</b>
+                  {botsText("gettingReadyPc")}
                 </span>
               ) : (
                 <>
-                  <span>Son profil Hermes n'a pas pu être créé. {bot.setup.error ?? ""}</span>
+                  <span>{botsText("hermesProfileCouldntCreated", bot.setup.error ?? "")}</span>
                   <button
                     className="press"
                     onClick={() =>
@@ -670,7 +671,7 @@ function ChatBody(props: {
                         .catch(failed)
                     }
                   >
-                    Réessayer
+                    {tr("retry")}
                   </button>
                 </>
               )}
@@ -706,7 +707,7 @@ function ChatBody(props: {
                 <span key={d.key} className={d.image ? undefined : "busy"}>
                   {d.preview ? <img src={d.preview} alt="" /> : <Bzi n="img" />}
                   <em>{d.name}</em>
-                  <button aria-label={`Retirer ${d.name}`} onClick={() => images.remove(d.key)}>
+                  <button aria-label={tr("removeOne", d.name)} onClick={() => images.remove(d.key)}>
                     <Bzi n="x" />
                   </button>
                 </span>
@@ -715,7 +716,7 @@ function ChatBody(props: {
                 <span key={s.key} className="busy">
                   <Bzi n="file" />
                   <em>{s.name}</em>
-                  <button aria-label={`Retirer ${s.name}`} onClick={() => dropScan(s.key)}>
+                  <button aria-label={tr("removeOne", s.name)} onClick={() => dropScan(s.key)}>
                     <Bzi n="x" />
                   </button>
                 </span>
@@ -724,7 +725,7 @@ function ChatBody(props: {
                 <span key={f.key} className={f.sent ? undefined : "busy"}>
                   <Bzi n="file" />
                   <em>{f.name}</em>
-                  <button aria-label={`Retirer ${f.name}`} onClick={() => dropFile(f.key)}>
+                  <button aria-label={tr("removeOne", f.name)} onClick={() => dropFile(f.key)}>
                     <Bzi n="x" />
                   </button>
                 </span>
@@ -734,7 +735,7 @@ function ChatBody(props: {
           <div className={`bzcmp glass${tall ? " tall" : ""}${rec ? " rec" : ""}`} ref={field}>
             <button
               className="bzcb"
-              aria-label="Ajouter"
+              aria-label={tr("add")}
               disabled={!!rec}
               aria-expanded={add}
               onClick={() => setAdd(!add)}
@@ -746,7 +747,7 @@ function ChatBody(props: {
                 {Array.from({ length: 18 }, (_, i) => (
                   <i key={i} style={{ "--l": rec.levels[i] ?? 0 } as CSSProperties} />
                 ))}
-                <span>{rec.heard || "Je t'écoute…"}</span>
+                <span>{rec.heard || tr("listening")}</span>
               </span>
             ) : (
               <textarea
@@ -754,8 +755,8 @@ function ChatBody(props: {
                 rows={1}
                 value={value}
                 data-thread-id={thread.id}
-                placeholder={`Demander à ${bot.name}`}
-                aria-label="Message"
+                placeholder={tr("ask", bot.name)}
+                aria-label={tr("message")}
                 autoComplete="off"
                 enterKeyHint="send"
                 onChange={(e) => setValue(e.target.value)}
@@ -778,7 +779,7 @@ function ChatBody(props: {
             {voice && (
               <button
                 className="bzcb"
-                aria-label={rec ? "Arrêter la dictée" : "Dicter"}
+                aria-label={rec ? botsText("stopDictation") : tr("dictate")}
                 aria-pressed={!!rec}
                 onClick={() => (rec ? stopRec() : listen())}
               >
@@ -789,12 +790,12 @@ function ChatBody(props: {
               className="bzgo press"
               aria-label={
                 rec
-                  ? "Relire la dictée"
+                  ? botsText("reviewDictation")
                   : goIcon === "stop"
-                    ? "Arrêter"
+                    ? tr("stop")
                     : goIcon === "wave"
-                      ? "Parler puis relire"
-                      : "Envoyer"
+                      ? botsText("speakThenReview")
+                      : tr("send")
               }
               disabled={goIcon === "up" && !full && !rec}
               onClick={go}
@@ -810,10 +811,10 @@ function ChatBody(props: {
           <div className="bzmenu bzadd" role="menu" style={addAt}>
             {(
               [
-                ["img", "Photo ou vidéo", pick.media],
-                ["cam", "Prendre une photo", pick.photo],
-                ["file", "Scanner", pick.scan],
-                ["lib", "Choisir un fichier", pick.file],
+                ["img", botsText("photoVideo"), pick.media],
+                ["cam", tr("takePhoto"), pick.photo],
+                ["file", botsText("scan"), pick.scan],
+                ["lib", botsText("chooseFile"), pick.file],
               ] as const
             ).map(([icon, label, input]) => (
               <button
@@ -837,7 +838,7 @@ function ChatBody(props: {
               }}
             >
               <Bzi n="mic" />
-              <span>Lexique du bot</span>
+              <span>{botsText("botVocabulary")}</span>
             </button>
           </div>
         </>
@@ -941,6 +942,7 @@ const EntryView = memo(function EntryView(props: {
   hit: boolean;
   live: boolean;
 }) {
+  useLocale();
   const { entry, env, view, thread } = props;
   const other = (id: string) => botById(env, id);
   const openBot = (id: string) => env.go(chatFrom(view, id));
@@ -959,8 +961,9 @@ const EntryView = memo(function EntryView(props: {
             aria-expanded={props.open}
             onClick={() => props.onFlip(entry.key)}
           >
-            Message de {w && <BotMascot bot={w} />}
-            <b>{w?.name ?? "un bot supprimé"}</b>
+            {botsText("message")}
+            {w && <BotMascot bot={w} />}
+            <b>{w?.name ?? botsText("deletedBot")}</b>
           </button>
           {props.open && (
             <div className={`bzm quote${props.hit ? " hit" : ""}`}>{entry.item.text}</div>
@@ -979,7 +982,8 @@ const EntryView = memo(function EntryView(props: {
           {to && (
             <span className="bzto">
               <SentIcon />
-              Envoyé à <BotMascot bot={to} />
+              {botsText("sent")}
+              <BotMascot bot={to} />
               <b>{to.name}</b>
             </span>
           )}
@@ -987,7 +991,7 @@ const EntryView = memo(function EntryView(props: {
             <span className="bzto">
               <Bzi n="clock" s={15} />
               <b>{entry.routine.name}</b>
-              {entry.routine.failed ? " · n'a pas abouti" : ""}
+              {entry.routine.failed ? botsText("didNotGoThrough") : ""}
             </span>
           )}
           <BotWords text={entry.text} threadId={thread.id} live={props.live} />
@@ -1002,10 +1006,14 @@ const EntryView = memo(function EntryView(props: {
         <button className="bzrtc dg press" onClick={() => openBot(w.id)}>
           <BotMascot bot={w} />
           <span>
-            <b>Confié à {w.name}</b>
+            <b>{botsText("handed", w.name)}</b>
             <small>
               <i className={`bzst${state === "done" ? " ok" : state === "failed" ? " ko" : ""}`}>
-                {state === "done" ? "Terminé" : state === "failed" ? "Échoué" : "En cours"}
+                {state === "done"
+                  ? botsText("done")
+                  : state === "failed"
+                    ? botsText("failed")
+                    : tr("ongoing")}
               </i>{" "}
               · {entry.item.mission}
             </small>
@@ -1044,7 +1052,7 @@ const EntryView = memo(function EntryView(props: {
           <Bzi n="clock" />
           <span>
             <b>{entry.item.name}</b>
-            <small>{entry.item.when}</small>
+            <small>{scheduleText(entry.item.when)}</small>
           </span>
           <Bzi n="chev" />
         </button>
@@ -1062,7 +1070,7 @@ function Mine(props: { item: Extract<Item, { kind: "user" }>; threadId: string; 
   const words = item.text.trim();
   // The bot's emoji under the message, as on Discord.
   const reaction = item.reaction && (
-    <i className="bzre" role="img" aria-label={`Réaction : ${item.reaction}`}>
+    <i className="bzre" role="img" aria-label={botsText("reaction", item.reaction)}>
       {item.reaction}
     </i>
   );

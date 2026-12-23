@@ -1,3 +1,5 @@
+import { projectText } from "../i18n/messages/project.ts";
+import { tr } from "../i18n/text.ts";
 import type { PendingRequest, Thread } from "@moonagentic/protocol";
 import { useState } from "react";
 import { connection } from "../connection.ts";
@@ -31,10 +33,14 @@ export function ProjectRequests(props: {
     const thread = props.threads.find((t) => t.id === id);
     // A reviewer is known by its review.
     const parent = thread?.parentId && props.threads.find((t) => t.id === thread.parentId);
-    return (parent || thread)?.title ?? "Fil";
+    return (parent || thread)?.title ?? tr("termThread");
   };
   return (
-    <div className="dcw" role="list" aria-label="Autorisations demandées par les fils du projet">
+    <div
+      className="dcw"
+      role="list"
+      aria-label={projectText("permissionsRequestedProjectsThreads")}
+    >
       {props.requests.map((r) => (
         <div key={r.itemId} className="updb glass qw pra" role="listitem">
           <button className="tx" onClick={() => props.onOpenThread(r.threadId, r.itemId)}>

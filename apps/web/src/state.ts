@@ -1,3 +1,5 @@
+import { tr } from "./i18n/text.ts";
+import { appText } from "./i18n/messages/app.ts";
 import type {
   NotificationSettings,
   AppInfo,
@@ -363,7 +365,12 @@ export function reduce(state: State, message: ServerMessage): State {
       if (!t) return state;
       return {
         ...state,
-        notice: `Budget de « ${t.title} » · ${message.levels.map((l) => l + " %").join(" puis ")} atteints (${message.unit === "tokens" ? "jetons" : message.unit}). Les missions continuent.`,
+        notice: appText(
+          "budgetReachedMissionsContinue",
+          t.title,
+          message.levels.map((l) => tr("percent", l)).join(appText("thenLevel")),
+          message.unit === "tokens" ? appText("tokensUnit") : message.unit,
+        ),
       };
     }
     case "error":

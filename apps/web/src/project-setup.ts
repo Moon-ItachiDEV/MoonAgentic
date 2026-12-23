@@ -1,5 +1,6 @@
 // What the project settings check before they send, the same rules as the server's, so a
 // mistake shows under the field rather than as a refusal.
+import { projectText } from "./i18n/messages/project.ts";
 import {
   type InstalledSkill,
   MAX_SETUP_FILE,
@@ -17,10 +18,10 @@ export function commandProblem(
   commands: ProjectCommand[],
   previous: string | undefined,
 ): string | undefined {
-  if (!name) return "Donne-lui un nom.";
-  if (!NAME.test(name)) return "En minuscules, chiffres, - ou _, sans espace.";
+  if (!name) return projectText("giveName");
+  if (!NAME.test(name)) return projectText("lowercaseLettersDigitsWithoutSpaces");
   if (name !== previous && commands.some((c) => c.name === name)) {
-    return `Une commande /${name} existe déjà.`;
+    return projectText("commandAlreadyExists", name);
   }
   return undefined;
 }
@@ -31,12 +32,12 @@ export function skillProblem(
   skills: ProjectSkill[],
   editing: ProjectSkill | undefined,
 ): string | undefined {
-  if (!name) return "Donne-lui un nom.";
+  if (!name) return projectText("giveName");
   // A new one is named after its folder; one found in the project keeps its own.
-  if (!editing && !NAME.test(name)) return "En minuscules, chiffres, - ou _, sans espace.";
-  if (editing && !/^[A-Za-z0-9][\w.:-]{0,63}$/.test(name)) return "Un nom sans espace.";
+  if (!editing && !NAME.test(name)) return projectText("lowercaseLettersDigitsWithoutSpaces");
+  if (editing && !/^[A-Za-z0-9][\w.:-]{0,63}$/.test(name)) return projectText("nameWithoutSpaces");
   const same = skills.find((s) => s.name.toLowerCase() === name.toLowerCase());
-  if (same && same.path !== editing?.path) return `Une skill ${name} existe déjà.`;
+  if (same && same.path !== editing?.path) return projectText("skillNamedAlreadyExists", name);
   return undefined;
 }
 
@@ -61,7 +62,7 @@ export const oneLine = (text: string) => text.replace(/[\r\n]+/g, " ");
 
 /** What `CLAUDE.md` linking would do, said before it is done; nothing once it is linked. */
 export function claudeAction(claude: ProjectSetup["claude"]): string | undefined {
-  if (claude === "missing") return "Crée CLAUDE.md, qui importe AGENTS.md.";
-  if (claude === "separate") return "Ajoute @AGENTS.md en tête de ton CLAUDE.md.";
+  if (claude === "missing") return projectText("createsClaudeMdWhichImports");
+  if (claude === "separate") return projectText("addsAgentsMdTopClaude");
   return undefined;
 }

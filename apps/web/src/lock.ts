@@ -1,6 +1,7 @@
 // /lock on this device: the code sheet asked from anywhere (the side bar, a project's menu,
 // the composer, Ctrl+Maj+L, the settings), and the steps that need it. The server keeps the
 // code and what is locked; this only asks for it and passes it on.
+import { appText } from "./i18n/messages/app.ts";
 import type { Project } from "@moonagentic/protocol";
 import { connection, newId } from "./connection.ts";
 
@@ -60,7 +61,7 @@ export function lockProject(project: Project, hasPin: boolean, after?: () => voi
   connection
     .request({ type: "lock.project", requestId: newId(), projectId: project.id })
     .then(() => {
-      connection.notify(`${project.name} verrouillé`);
+      connection.notify(appText("locked", project.name));
       after?.();
     })
     .catch((e: unknown) => connection.notify(e instanceof Error ? e.message : String(e)));

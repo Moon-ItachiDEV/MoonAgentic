@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { useTick } from "../use-tick.ts";
 
 /**
@@ -13,8 +14,8 @@ export function ImageDraft({ since }: { since: number }) {
       ? `${seconds} s`
       : `${Math.floor(seconds / 60)} min ${`${seconds % 60}`.padStart(2, "0")}`;
   return (
-    <div className="img-draft" role="status" aria-label="Création de l'image en cours">
-      <span className="img-draft-label shimmer">Crée l'image…</span>
+    <div className="img-draft" role="status" aria-label={appText("creatingImage2")}>
+      <span className="img-draft-label shimmer">{appText("creatingImage")}</span>
       <div className="img-draft-canvas" aria-hidden>
         <span className="img-draft-time">{elapsed}</span>
       </div>

@@ -1,3 +1,4 @@
+import { preparationText } from "../i18n/messages/preparation.ts";
 import type { Version } from "./missions.ts";
 import { readPref, writePref } from "../prefs.ts";
 const PREFIX = "preparation.";
@@ -23,14 +24,13 @@ export function loadVersions(project: string): Version[] {
 }
 
 export function saveVersions(project: string, previous: Version[], next: Version[]) {
-  if (next.length > 100)
-    return "100 versions sur cet appareil. Supprime une version pour continuer.";
+  if (next.length > 100) return preparationText("n100VersionsDeviceDeleteOne");
   if (JSON.stringify(previous) !== JSON.stringify(loadVersions(project)))
-    return "Les modèles ont changé sur cet appareil. Rouvre le formulaire pour les retrouver.";
+    return preparationText("templatesHaveChangedDeviceOpen");
   const raw = JSON.stringify(next),
     key = PREFIX + project + ".versions";
   writePref(key, raw);
-  return readPref(key) === raw ? "" : "Impossible d’enregistrer sur cet appareil.";
+  return readPref(key) === raw ? "" : preparationText("cantSaveDevice");
 }
 export const readTerms = (id: string) => readPref(PREFIX + id + ".terms") ?? "";
 export function saveTerms(id: string, text: string) {

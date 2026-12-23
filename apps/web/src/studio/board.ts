@@ -1,3 +1,4 @@
+import { studioText } from "../i18n/messages/studio.ts";
 export interface Rect {
   x: number;
   y: number;
@@ -26,6 +27,9 @@ export interface Frame {
   text?: TextArea[];
   overflow?: number;
 }
+/** The theme a capture was drawn in, in the language of the interface. */
+export const themeText = (theme: Frame["theme"]) =>
+  studioText(theme === "clair" ? "light" : "dark");
 export interface Pin {
   id: string;
   frame: string;
@@ -59,7 +63,7 @@ export function emptyBoard(): Board {
   return { revision: 0, frames: [], pins: [], trials: [] };
 }
 export function format(f: Frame) {
-  return [f.width + " × " + f.height, f.theme, f.environment, f.state].join(" · ");
+  return [f.width + " × " + f.height, themeText(f.theme), f.environment, f.state].join(" · ");
 }
 export function comparable(a: Frame, b: Frame) {
   return (
@@ -110,12 +114,12 @@ export function addPin(board: Board, pin: Pin, confirmed = false) {
     y + height > f.height ||
     board.pins.some((p) => p.id === pin.id)
   )
-    throw Error("Vérifie la zone et le commentaire.");
+    throw Error(studioText("checkAreaComment"));
   if (pin.prior) {
     const before = board.pins.find((p) => p.id === pin.prior),
       source = board.frames.find((f) => f.id === before?.frame);
     if (!confirmed || !source || source.asset !== f.asset || source.id === f.id)
-      throw Error("Confirme la nouvelle position sur la capture cible.");
+      throw Error(studioText("confirmNewPositionTargetCapture"));
   }
   return { ...board, pins: [...board.pins, pin] };
 }
@@ -152,9 +156,9 @@ export function createTrial(id: string, frames: Frame[], criteria: string[]): Tr
     new Set(frames.map((f) => f.id)).size !== frames.length ||
     frames.some((f) => !comparable(f, frames[0]!))
   )
-    throw Error("Sélectionne 2 à 4 variantes au même format, état, thème et environnement.");
+    throw Error(studioText("select24VariantsSame"));
   if (!labels.length || labels.length > 12 || new Set(labels).size !== labels.length)
-    throw Error("Indique 1 à 12 tâches distinctes.");
+    throw Error(studioText("enter112DifferentTasks"));
   return { id, frames: frames.map((f) => f.id), criteria: labels, votes: [] };
 }
 export function cast(trial: Trial, vote: Ballot): Trial {
@@ -167,11 +171,11 @@ export function cast(trial: Trial, vote: Ballot): Trial {
     trial.frames.some((f) => !vote.order.includes(f)) ||
     [...vote.picks, vote.winner].some((n) => n !== null && !trial.frames.includes(n))
   )
-    throw Error("Vérifie le pseudonyme et chaque réponse. Une voix par personne.");
+    throw Error(studioText("checkPseudonymEachAnswerOne"));
   return { ...trial, votes: [...trial.votes, vote] };
 }
 export function tally(trial: Trial) {
-  return [...trial.criteria, "Préférence générale"].map((label, i) => {
+  return [...trial.criteria, studioText("overallPreference")].map((label, i) => {
     const values = trial.votes.map((v) => (i === trial.criteria.length ? v.winner : v.picks[i]!));
     const counts = trial.frames.map((frame) => ({
       frame,

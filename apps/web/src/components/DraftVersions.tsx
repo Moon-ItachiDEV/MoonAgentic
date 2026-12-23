@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { stamp } from "../i18n/locale.ts";
 import { useEffect, useState } from "react";
 import { DRAFT_VERSION_PREFIX, discardVersion, versionsFor } from "../draft-history.ts";
@@ -39,22 +40,20 @@ export function DraftVersions({
           setOpen(true);
         }}
       >
-        Comparer les brouillons · {others.length}
+        {appText("compareDrafts", others.length)}
       </button>
       <Sheet
         open={open}
         onClose={() => setOpen(false)}
-        title="Brouillons de cet appareil"
-        sub="Autres versions conservées 14 jours"
+        title={appText("draftsDevice")}
+        sub={appText("otherVersionsKept14Days")}
       >
         <div className="draft-versions">
-          <strong>Texte actuel</strong>
-          <pre>{current || "Champ vide"}</pre>
+          <strong>{appText("currentText")}</strong>
+          <pre>{current || appText("emptyField")}</pre>
           {others.map((v) => (
             <section key={v.id}>
-              <strong>
-                Éditeur {v.id.slice(-5)} · {stamp(v.at)}
-              </strong>
+              <strong>{appText("editor", v.id.slice(-5), stamp(v.at))}</strong>
               <pre>{v.text}</pre>
               <button
                 type="button"
@@ -64,7 +63,7 @@ export function DraftVersions({
                   setOpen(false);
                 }}
               >
-                Restaurer cette version
+                {appText("restoreVersion")}
               </button>{" "}
               <button
                 type="button"
@@ -74,7 +73,7 @@ export function DraftVersions({
                   setVersions(versionsFor(thread));
                 }}
               >
-                Retirer de l’historique
+                {appText("removeHistory")}
               </button>
             </section>
           ))}

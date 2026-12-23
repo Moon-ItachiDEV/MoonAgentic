@@ -1,3 +1,5 @@
+import { skillsText, skillsCount } from "../i18n/messages/skills.ts";
+import { tr } from "../i18n/text.ts";
 import { region } from "../i18n/locale.ts";
 import {
   type ServerMessage,
@@ -32,10 +34,25 @@ export const AGENT_NAME: Record<SkillAgent, string> = {
 export const USAGE: Record<SkillUsage, { label: string; icon: IconName }> = {
   front: { label: "Front-end", icon: "image" },
   back: { label: "Back-end", icon: "code" },
-  server: { label: "Serveur", icon: "server" },
-  memory: { label: "Mémoire", icon: "book" },
+  server: {
+    get label() {
+      return tr("server");
+    },
+    icon: "server",
+  },
+  memory: {
+    get label() {
+      return tr("memory");
+    },
+    icon: "book",
+  },
   docs: { label: "Documents", icon: "file" },
-  other: { label: "Autres", icon: "dots" },
+  other: {
+    get label() {
+      return skillsText("others");
+    },
+    icon: "dots",
+  },
 };
 
 /** Ticked for a new skill: every agent reading a project's folders. */
@@ -48,15 +65,15 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 /** Where a skill comes from, on its line and in its window. */
 export function sourceLabel(skill: InstalledSkill): string {
   const s = skill.source;
-  if (!s) return "Trouvée sur le PC";
+  if (!s) return skillsText("foundPc");
   if (s.kind === "github") return s.repo;
-  if (s.kind === "command") return "Commande";
-  return "Créée dans l'app";
+  if (s.kind === "command") return skillsText("command");
+  return skillsText("createdApp");
 }
 
 /** The agents a skill is given to, by name; « 4 agents » when it is all of them. */
 export function agentsLabel(agents: SkillAgent[]): string {
-  if (agents.length === SKILL_AGENTS.length) return `${agents.length} agents`;
+  if (agents.length === SKILL_AGENTS.length) return skillsText("agents", agents.length);
   return SKILL_AGENTS.filter((a) => agents.includes(a))
     .map((a) => AGENT_NAME[a])
     .join(", ");
@@ -69,9 +86,9 @@ const placesOf = (projects: Project[]) =>
 function whereItems(projects: Project[]): DropItem[] {
   const open = placesOf(projects);
   return [
-    { value: ALL, label: "Tous les projets", icon: "grid" },
+    { value: ALL, label: tr("allProjects"), icon: "grid" },
     ...(open.length
-      ? ([{ sep: true }, { heading: "Projets" }] as DropItem[]).concat(
+      ? ([{ sep: true }, { heading: tr("projects") }] as DropItem[]).concat(
           open.map((p) => ({
             value: p.id,
             label: p.name,
@@ -83,7 +100,7 @@ function whereItems(projects: Project[]): DropItem[] {
   ];
 }
 const whereLabel = (where: string, projects: Project[]) =>
-  where === ALL ? "Tous les projets" : (projects.find((p) => p.id === where)?.name ?? "");
+  where === ALL ? tr("allProjects") : (projects.find((p) => p.id === where)?.name ?? "");
 const projectOf = (where: string) => (where === ALL ? {} : { projectId: where });
 
 /** Ended commands put away here, hidden before the server says so. */
@@ -150,7 +167,7 @@ function AgentToggles(props: {
   const shown = SKILL_AGENTS.filter((a) => !props.project || a !== "hermes");
   return (
     <>
-      <div className="gl2">Agents</div>
+      <div className="gl2">{tr("agents")}</div>
       <div className="ins">
         {shown.map((a) => {
           const on = props.agents.includes(a);
@@ -193,7 +210,7 @@ function WhereRow(props: {
         disabled={props.disabled}
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
       >
-        <span className="tx">Projets</span>
+        <span className="tx">{tr("projects")}</span>
         <span className="rt">
           {whereLabel(props.where, props.projects)}
           <I n="down" s={13} />
@@ -202,7 +219,7 @@ function WhereRow(props: {
       <DropMenu
         open={!!anchor}
         anchor={anchor}
-        label="Projets"
+        label={tr("projects")}
         items={whereItems(props.projects)}
         value={props.where}
         onPick={props.onPick}
@@ -310,10 +327,10 @@ function SkillDetail(props: {
               )
             }
           >
-            Retirer {skill.name}
+            {tr("removeOne", skill.name)}
           </button>
           <button className="b2 soft press" onClick={() => setAsking(false)}>
-            Annuler
+            {tr("cancel")}
           </button>
         </div>
       </>
@@ -324,7 +341,7 @@ function SkillDetail(props: {
     <>
       <div className="ins">
         <div className="it ro">
-          <span className="tx">Source</span>
+          <span className="tx">{skillsText("source")}</span>
           <span className="rt mcv">
             {source?.kind === "github" || source?.kind === "command" ? (
               <span className="mono">
@@ -369,12 +386,12 @@ function SkillDetail(props: {
           }
         />
         <div className="it ro">
-          <span className="tx">Fichiers</span>
+          <span className="tx">{tr("files")}</span>
           <span className="rt">{skill.files}</span>
         </div>
         {skill.installedAt && (
           <div className="it ro">
-            <span className="tx">Installée</span>
+            <span className="tx">{skillsText("installed")}</span>
             <span className="rt">{day().format(skill.installedAt)}</span>
           </div>
         )}
@@ -399,7 +416,7 @@ function SkillDetail(props: {
       <div className="ins">
         {props.onEdit && (
           <button className="it acc" disabled={busy} onClick={props.onEdit}>
-            <span className="tx">Modifier</span>
+            <span className="tx">{tr("edit")}</span>
           </button>
         )}
         {source?.kind === "github" && (
@@ -426,7 +443,7 @@ function SkillDetail(props: {
             }}
           >
             <span className="tx">
-              {busy ? "Comparaison…" : "Comparer la mise à jour sur GitHub"}
+              {busy ? skillsText("comparing") : skillsText("compareUpdateGithub")}
             </span>
           </button>
         )}
@@ -453,7 +470,7 @@ function SkillDetail(props: {
           />
         )}
         <button className="it dng" disabled={busy} onClick={() => setAsking(true)}>
-          <span className="tx">Retirer cette skill</span>
+          <span className="tx">{skillsText("removeSkill")}</span>
         </button>
       </div>
     </>
@@ -541,8 +558,8 @@ function FromGithub(props: {
           <input
             className="mono"
             value={source}
-            placeholder="anthropics/skills · lien skills.sh"
-            aria-label="Source"
+            placeholder={skillsText("anthropicsSkillsSkillsShLink")}
+            aria-label={skillsText("source")}
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
@@ -567,13 +584,13 @@ function FromGithub(props: {
             <span className="mst">
               <span className="t2-spin" />
             </span>
-            Lecture du dépôt
+            {skillsText("readingRepository")}
           </span>
         </div>
       ) : list ? (
         <>
           <div className="gl2">
-            Dans {(found as Found).repo}
+            {skillsText("in", (found as Found).repo)}
             <span className="gcn">{list.length}</span>
           </div>
           <div className="ins">
@@ -584,7 +601,7 @@ function FromGithub(props: {
                     {f.name}
                     {f.description && <small>{f.description}</small>}
                   </span>
-                  <span className="okp">Installée</span>
+                  <span className="okp">{skillsText("installed")}</span>
                 </div>
               ) : (
                 <button
@@ -611,7 +628,7 @@ function FromGithub(props: {
           <AgentToggles agents={given} project={project} onChange={setAgents} />
           <div className="mga">
             <button className="b2 soft press" onClick={props.onClose}>
-              Annuler
+              {tr("cancel")}
             </button>
             <button
               className="b2 ink press"
@@ -619,21 +636,21 @@ function FromGithub(props: {
               onClick={() => void install()}
             >
               {busy
-                ? "Installation…"
+                ? skillsText("installing")
                 : chosen.length
-                  ? `Installer ${chosen.length} skill${chosen.length > 1 ? "s" : ""}`
-                  : "Installer"}
+                  ? skillsCount("installSkills", chosen.length, chosen.length)
+                  : skillsText("install")}
             </button>
           </div>
         </>
       ) : (
         <div className="mga">
           <button className="b2 soft press" onClick={props.onClose}>
-            Annuler
+            {tr("cancel")}
           </button>
           <button className="b2 ink press" disabled={!source.trim()} onClick={() => void find()}>
             <I n="search" s={16} />
-            Chercher les skills
+            {skillsText("lookSkills")}
           </button>
         </div>
       )}
@@ -680,7 +697,7 @@ function ByCommand(props: {
             className="mono"
             value={props.command}
             placeholder="npx impeccable install"
-            aria-label="Commande"
+            aria-label={skillsText("command")}
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
@@ -697,14 +714,14 @@ function ByCommand(props: {
       <Problem text={error} />
       <div className="mga">
         <button className="b2 soft press" onClick={props.onClose}>
-          Annuler
+          {tr("cancel")}
         </button>
         <button
           className="b2 ink press"
           disabled={!props.command.trim() || busy}
           onClick={() => void preview()}
         >
-          Voir ce qui va tourner
+          {skillsText("seeWhatWillRun")}
         </button>
       </div>
     </>
@@ -792,11 +809,11 @@ function Run(props: {
     const { check } = props.plan;
     return (
       <>
-        <div className="gl2">Commande</div>
+        <div className="gl2">{skillsText("command")}</div>
         <div className="skc">
           <span className="mono">{props.plan.command}</span>
         </div>
-        <div className="gl2">Dossier</div>
+        <div className="gl2">{tr("folder")}</div>
         <div className="skc">
           <span className="mono">{props.plan.dir}</span>
         </div>
@@ -804,14 +821,14 @@ function Run(props: {
           {check.kind === "refused" ? (
             <span className="wnp">
               <I n="warn" s={14} />
-              Ne sera pas lancée
+              {skillsText("willNotRun")}
             </span>
           ) : check.kind === "known" ? (
-            <span className="ppill">Installateur connu</span>
+            <span className="ppill">{skillsText("knownInstaller")}</span>
           ) : (
             <span className="wnp">
               <I n="warn" s={14} />
-              Script tiers
+              {skillsText("thirdPartyScript")}
             </span>
           )}
           {props.plan.npm && (
@@ -823,19 +840,16 @@ function Run(props: {
         </div>
         {check.kind === "unknown" && (
           <>
-            <p className="skw">
-              Ce n'est pas un installateur connu : elle tournera avec tous les droits de cet
-              ordinateur.
-            </p>
+            <p className="skw">{skillsText("notKnownInstallerWillRun")}</p>
             <div className="ins">
               <div className="it ro">
-                <span className="tx">Je sais d'où vient cette commande</span>
+                <span className="tx">{skillsText("iKnowWhereCommandComes")}</span>
                 <button
                   type="button"
                   className="tog"
                   role="switch"
                   aria-checked={trusted}
-                  aria-label="Je sais d'où vient cette commande"
+                  aria-label={skillsText("iKnowWhereCommandComes")}
                   onClick={() => setTrusted(!trusted)}
                 />
               </div>
@@ -850,11 +864,11 @@ function Run(props: {
               disabled={starting || (check.kind === "unknown" && !trusted)}
               onClick={() => void start()}
             >
-              Lancer
+              {skillsText("run")}
             </button>
           )}
           <button className="b2 soft press" onClick={props.onBack}>
-            Annuler
+            {tr("cancel")}
           </button>
         </div>
       </>
@@ -890,7 +904,7 @@ function Run(props: {
           <div className="skin">
             <input
               value={answer}
-              aria-label="Réponse au script"
+              aria-label={skillsText("answerScript")}
               autoComplete="off"
               autoCapitalize="off"
               spellCheck={false}
@@ -901,21 +915,21 @@ function Run(props: {
               }}
             />
             <button className="b2 ink press" onClick={() => send()}>
-              Envoyer
+              {tr("send")}
             </button>
           </div>
         )}
         <div className="mga">
           {waiting && (
             <button className="b2 soft press" onClick={() => send(true)}>
-              Choix par défaut
+              {skillsText("defaultChoice")}
             </button>
           )}
           <button
             className="b2 soft press"
             onClick={() => connection.send({ type: "skills.runStop", runId: props.runId! })}
           >
-            Arrêter
+            {tr("stop")}
           </button>
         </div>
       </>
@@ -930,13 +944,14 @@ function Run(props: {
     <>
       {ended.stopped && !ended.added.length && !ended.changed.length && (
         <div className="skst">
-          <span className="ppill">Rien de modifié</span>
+          <span className="ppill">{skillsText("nothingChanged")}</span>
         </div>
       )}
       {ended.added.length > 0 && (
         <>
           <div className="gl2">
-            Skills ajoutées<span className="gcn">{ended.added.length}</span>
+            {skillsText("skillsAdded")}
+            <span className="gcn">{ended.added.length}</span>
           </div>
           <div className="ins">
             {ended.added.map((name) => (
@@ -947,7 +962,7 @@ function Run(props: {
                     <small>{pathsOf(name).map(folderOf).join(" · ")}</small>
                   )}
                 </span>
-                <span className="okp">Nouvelle</span>
+                <span className="okp">{skillsText("new")}</span>
               </div>
             ))}
           </div>
@@ -956,7 +971,7 @@ function Run(props: {
       {ended.changed.length > 0 && (
         <>
           <div className="gl2">
-            {ended.stopped ? "Modifié avant l'arrêt" : "Autres changements"}
+            {ended.stopped ? skillsText("changedBeforeStopping") : skillsText("otherChanges")}
             <span className="gcn">{ended.changed.length}</span>
           </div>
           <div className="ins">
@@ -972,13 +987,16 @@ function Run(props: {
       )}
       {failed && (
         <Problem
-          text={ended.error ?? (ended.code === null ? "Arrêtée." : `Code de sortie ${ended.code}`)}
+          text={
+            ended.error ??
+            (ended.code === null ? skillsText("stopped") : skillsText("exitCode", ended.code))
+          }
         />
       )}
       <RunLog text={output} />
       <div className="mga">
         <button className="b2 ink press" onClick={props.onClose}>
-          Terminé
+          {skillsText("done")}
         </button>
       </div>
     </>
@@ -1041,7 +1059,7 @@ export function InstallSkill(props: {
   let title = "";
   let body: ReactNode = null;
   if (opened?.kind === "github") {
-    title = "Depuis GitHub";
+    title = skillsText("github");
     body = (
       <FromGithub
         where={where}
@@ -1052,7 +1070,7 @@ export function InstallSkill(props: {
       />
     );
   } else if (opened?.kind === "command") {
-    title = "Par commande";
+    title = skillsText("command2");
     body = (
       <ByCommand
         where={where}
@@ -1066,12 +1084,12 @@ export function InstallSkill(props: {
     );
   } else if (opened?.kind === "run") {
     title = !opened.runId
-      ? "Lancer la commande ?"
+      ? skillsText("runCommand")
       : ended
         ? stopped
-          ? "Arrêtée"
-          : "Terminée"
-        : "Installation";
+          ? skillsText("stopped2")
+          : tr("decisionDone")
+        : skillsText("installing2");
     body = (
       <Run
         plan={opened.plan}
@@ -1096,15 +1114,15 @@ export function InstallSkill(props: {
         }}
       >
         <I n="plus" s={18} />
-        <span className="tx">Installer une skill</span>
+        <span className="tx">{skillsText("installSkill")}</span>
       </button>
       <DropMenu
         open={opened?.kind === "menu"}
         anchor={anchor}
-        label="Installer une skill"
+        label={skillsText("installSkill")}
         items={[
-          { value: "github", label: "Depuis GitHub ou skills.sh", icon: "gh" },
-          { value: "command", label: "Par commande", icon: "code" },
+          { value: "github", label: skillsText("githubSkillsSh"), icon: "gh" },
+          { value: "command", label: skillsText("command2"), icon: "code" },
         ]}
         onPick={(v) => begin(v === "command" ? "command" : "github")}
         onClose={() => setOpened((o) => (o?.kind === "menu" ? null : o))}
@@ -1186,10 +1204,10 @@ export function SkillLists(props: {
           title: props.projects.find((p) => p.id === props.projectId)?.name ?? "",
           skills: props.skills.filter((s) => s.projectId === props.projectId),
         },
-        { title: "Tous les projets", skills: all },
+        { title: tr("allProjects"), skills: all },
       ]
     : [
-        { title: "Tous les projets", skills: all },
+        { title: tr("allProjects"), skills: all },
         ...placesOf(props.projects).map((p) => ({
           title: p.name,
           skills: props.skills.filter((s) => s.projectId === p.id),
@@ -1237,9 +1255,27 @@ export function SkillLists(props: {
 type SortBy = "usage" | "place" | "date";
 const SORT_KEY = "moonagentic.skills.sort";
 const SORTS: { value: SortBy; label: string; icon: IconName }[] = [
-  { value: "usage", label: "Par usage", icon: "grid" },
-  { value: "place", label: "Par endroit", icon: "folder" },
-  { value: "date", label: "Par date", icon: "clock" },
+  {
+    value: "usage",
+    get label() {
+      return skillsText("use");
+    },
+    icon: "grid",
+  },
+  {
+    value: "place",
+    get label() {
+      return skillsText("place");
+    },
+    icon: "folder",
+  },
+  {
+    value: "date",
+    get label() {
+      return skillsText("date");
+    },
+    icon: "clock",
+  },
 ];
 function readSort(): SortBy {
   try {
@@ -1319,7 +1355,7 @@ function SkillCards(props: { skills: InstalledSkill[]; projects: Project[] }) {
         }))
       : sort === "place"
         ? [
-            { title: "Tous les projets", skills: props.skills.filter((s) => !s.projectId) },
+            { title: tr("allProjects"), skills: props.skills.filter((s) => !s.projectId) },
             ...placesOf(props.projects).map((p) => ({
               title: p.name,
               skills: props.skills.filter((s) => s.projectId === p.id),
@@ -1339,7 +1375,7 @@ function SkillCards(props: { skills: InstalledSkill[]; projects: Project[] }) {
         <button
           className="sksb press"
           aria-haspopup="menu"
-          aria-label={`Ranger : ${sortLabel}`}
+          aria-label={skillsText("sort", sortLabel)}
           onClick={(e) => setSortAnchor(sortAnchor ? null : e.currentTarget)}
         >
           <span className="rt">
@@ -1351,7 +1387,7 @@ function SkillCards(props: { skills: InstalledSkill[]; projects: Project[] }) {
       <DropMenu
         open={!!sortAnchor}
         anchor={sortAnchor}
-        label="Ranger les skills"
+        label={skillsText("sortSkills")}
         items={SORTS}
         value={sort}
         onPick={(v) => {
@@ -1432,24 +1468,24 @@ function RunCards(props: { hidden: string | null }) {
         const title = !ended
           ? r.started!.command
           : ended.stopped
-            ? "Installation arrêtée"
+            ? skillsText("installationStopped")
             : failed
-              ? "Installation en échec"
+              ? skillsText("installationFailed")
               : ended.added.length
-                ? `${ended.added.join(", ")} installée${ended.added.length > 1 ? "s" : ""}`
-                : "Installation terminée";
+                ? skillsCount("installed2", ended.added.length, ended.added.join(", "))
+                : skillsText("installationFinished");
         const sub = !ended
-          ? lastLine || "Démarrage"
+          ? lastLine || skillsText("startup")
           : [
               ended.stopped
                 ? ended.added.length || ended.changed.length
-                  ? "Modifié avant l'arrêt"
-                  : "Rien de modifié"
+                  ? skillsText("changedBeforeStopping")
+                  : skillsText("nothingChanged")
                 : failed
-                  ? (ended.error ?? `Code de sortie ${ended.code}`)
+                  ? (ended.error ?? skillsText("exitCode", ended.code))
                   : ended.added.length
                     ? undefined
-                    : "Aucune skill ajoutée",
+                    : skillsText("noSkillAdded"),
               agoText(r.started!.startedAt),
             ]
               .filter(Boolean)
@@ -1479,7 +1515,11 @@ function RunCards(props: { hidden: string | null }) {
               </span>
             </button>
             {ended && (
-              <button className="skx press" aria-label="Masquer" onClick={() => dismissRun(runId)}>
+              <button
+                className="skx press"
+                aria-label={tr("hide")}
+                onClick={() => dismissRun(runId)}
+              >
                 <I n="x" s={15} />
               </button>
             )}
@@ -1489,7 +1529,13 @@ function RunCards(props: { hidden: string | null }) {
       <Pop
         open={!!open && !!opened}
         anchor={open?.anchor ?? null}
-        title={!opened?.ended ? "Installation" : opened.ended.stopped ? "Arrêtée" : "Terminée"}
+        title={
+          !opened?.ended
+            ? skillsText("installing2")
+            : opened.ended.stopped
+              ? skillsText("stopped2")
+              : tr("decisionDone")
+        }
         wide
         onClose={close}
       >

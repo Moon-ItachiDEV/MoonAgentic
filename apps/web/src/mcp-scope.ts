@@ -1,4 +1,6 @@
 // Who gets an MCP server, as the app says it.
+import { settingsText, settingsCount } from "./i18n/messages/settings.ts";
+import { tr } from "./i18n/text.ts";
 import {
   type AgentInfo,
   type McpServerInfo,
@@ -34,22 +36,22 @@ export function mcpScopeLabel(scope: McpScope, projects: Project[]): string {
   const except = scope.exceptProjectIds?.length ?? 0;
   const where = !scope.projectIds
     ? except
-      ? `Tous sauf ${except} projet${except > 1 ? "s" : ""}`
-      : "Tous les projets"
+      ? settingsCount("allExceptProjects", except, except)
+      : tr("allProjects")
     : names.length === 0
-      ? "Aucun projet"
+      ? tr("noProject")
       : names.length <= 2
         ? names.join(", ")
-        : `${names.length} projets`;
-  return scope.allRoles ? `${where} · relecteurs compris` : where;
+        : settingsText("projects2", names.length);
+  return scope.allRoles ? settingsText("reviewersIncluded", where) : where;
 }
 
 /** In a few words, the agents a server is for, when it is not for every one. */
 export function mcpAgentsLabel(agentIds: string[], agents: AgentInfo[]): string {
   const names = agentIds.flatMap((id) => agents.find((a) => a.id === id)?.name ?? []);
   return names.length === 0
-    ? "Aucun agent"
+    ? settingsText("noAgent")
     : names.length <= 2
       ? names.join(", ")
-      : `${names.length} agents`;
+      : settingsText("agents", names.length);
 }

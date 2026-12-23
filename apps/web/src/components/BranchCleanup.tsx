@@ -1,3 +1,5 @@
+import { projectText } from "../i18n/messages/project.ts";
+import { tr } from "../i18n/text.ts";
 import type { MoonBranch, Project } from "@moonagentic/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { branchNote, branches, deletedLine } from "../branch-cleanup.ts";
@@ -88,7 +90,7 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
         </div>
       )}
       {listing && !listing.branches.length && !result && (
-        <div className="fvn">Aucune branche moon/*</div>
+        <div className="fvn">{projectText("noMoonBranch")}</div>
       )}
       {result && (
         <div role="status">
@@ -110,7 +112,7 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
       {merged.length > 0 && (
         <>
           <div className="gl2">
-            Fusionnées
+            {tr("mergedPlural")}
             <span className="gcn">{merged.length}</span>
             <span className="sp" />
             <button
@@ -118,7 +120,7 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
               disabled={busy}
               onClick={() => setPicked(all ? new Set() : new Set(merged.map((b) => b.name)))}
             >
-              {all ? "Aucune" : "Toutes"}
+              {all ? tr("noneFeminine") : projectText("all")}
             </button>
           </div>
           <div className="ins">
@@ -149,7 +151,7 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
       {others.length > 0 && (
         <>
           <div className="gl2">
-            Gardées
+            {projectText("kept3")}
             <span className="gcn">{others.length}</span>
           </div>
           <div className="ins">
@@ -165,7 +167,7 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
                 </span>
                 {b.state === "inUse" && (
                   <span className="rt">
-                    <span className="dvon">Au travail</span>
+                    <span className="dvon">{tr("atWork")}</span>
                   </span>
                 )}
               </div>
@@ -175,12 +177,12 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
       )}
       <div className="ins">
         <div className="it ro">
-          <span className="tx">Supprimer après la fusion</span>
+          <span className="tx">{projectText("deleteAfterMerging")}</span>
           <button
             className="tog"
             role="switch"
             aria-checked={project.deleteMerged !== false}
-            aria-label="Supprimer après la fusion"
+            aria-label={projectText("deleteAfterMerging")}
             onClick={() =>
               connection.send({
                 type: "project.setDeleteMerged",
@@ -203,15 +205,15 @@ function Body({ project, onBusy }: { project: Project; onBusy: (busy: boolean) =
             disabled={busy || !count}
             onClick={() =>
               setConfirm({
-                title: `Supprimer ${branches(count)} ?`,
-                text: "Ne peut pas être annulé. GitHub n'est pas touché.",
-                action: "Supprimer",
+                title: tr("deleteNamed", branches(count)),
+                text: projectText("cantUndoneGithubNotTouched"),
+                action: tr("removeForever"),
                 run: remove,
               })
             }
           >
             {busy && <span className="t2-spin" />}
-            {count ? `Supprimer ${branches(count)}` : "Supprimer"}
+            {count ? tr("deleteThis", branches(count)) : tr("removeForever")}
           </button>
         </div>
       )}

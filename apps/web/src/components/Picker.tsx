@@ -1,5 +1,6 @@
+import { serverText } from "../i18n/messages/server.ts";
 import { CompareModels } from "./CompareModels.tsx";
-import { tr } from "../i18n/text.ts";
+import { count, tr } from "../i18n/text.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { useReducedMotion } from "../access/reading.ts";
 import {
@@ -818,8 +819,7 @@ function AllModels(props: {
         )}
         {shown.length < matching.length && (
           <button className="mpm" onClick={() => setUnfolded((u) => ({ ...u, [a.id]: true }))}>
-            {matching.length - shown.length}{" "}
-            {matching.length - shown.length > 1 ? "autres" : "autre"}
+            {count("remaining", matching.length - shown.length, matching.length - shown.length)}
           </button>
         )}
       </div>
@@ -1462,9 +1462,9 @@ function AgentQuotaTag({ quota }: { quota: AgentQuota | undefined }) {
   return (
     <span
       className={`rt mq ${level}`}
-      title={tr("used", worst.label, formatPercent(worst.usedPercent))}
+      title={tr("used", serverText(worst.label), formatPercent(worst.usedPercent))}
     >
-      {worst.short} {formatPercent(worst.usedPercent)}
+      {serverText(worst.short)} {formatPercent(worst.usedPercent)}
     </span>
   );
 }

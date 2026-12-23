@@ -1,3 +1,5 @@
+import { sharingText } from "../i18n/messages/sharing.ts";
+import { tr } from "../i18n/text.ts";
 import type { AgentInfo, Thread, Project } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { appLock } from "../app-lock.ts";
@@ -105,7 +107,7 @@ export function NativeInbox({
         !state.projects.some((p) => p.id === chosen && !p.locked && !p.archived)
       ) {
         clear();
-        warn("Accès au projet interrompu.");
+        warn(sharingText("accessProjectInterrupted"));
         return;
       }
       if ("error" in fresh) {
@@ -132,7 +134,7 @@ export function NativeInbox({
               t.kind !== "coordinator",
           ))
       ) {
-        warn("La destination a changé. Vérifie le fil et son agent.");
+        warn(sharingText("destinationHasChangedCheckThread"));
         return;
       }
       const draft: DesktopDraft = {
@@ -153,23 +155,25 @@ export function NativeInbox({
       share.cancel(offer.id);
       onDone(draft);
     } catch {
-      warn("Impossible de préparer cette sélection. Réessaie depuis le menu du bureau.");
+      warn(sharingText("selectionCouldntPreparedTryAgain"));
     } finally {
       if (alive.current) work(false);
     }
   };
   return (
-    <Sheet open tall onClose={cancel} title="Brouillon du bureau">
+    <Sheet open tall onClose={cancel} title={sharingText("draftDesktop")}>
       <div className="detail-page">
         <p>
-          {offer.source === "text"
-            ? "Texte du presse-papiers"
-            : `Fichiers sélectionnés · ${offer.count}`}
-          . Rien ne part à l’agent. L’aperçu expire après cinq minutes.
+          {sharingText(
+            "nothingSentAgentPreviewExpires",
+            offer.source === "text"
+              ? sharingText("textClipboard")
+              : sharingText("selectedFiles", offer.count),
+          )}
         </p>
         <section className="detail-card">
           <label>
-            Projet destinataire
+            {sharingText("destinationProject")}
             <select
               value={project?.id ?? ""}
               disabled={busy}
@@ -179,7 +183,7 @@ export function NativeInbox({
                 clear();
               }}
             >
-              <option value="">Choisir un projet</option>
+              <option value="">{sharingText("chooseProject")}</option>
               {projects
                 .filter((p) => !p.locked && !p.archived)
                 .map((p) => (
@@ -192,7 +196,7 @@ export function NativeInbox({
           {project && <small>{project.path}</small>}
           {project && (
             <label>
-              Fil destinataire
+              {sharingText("destinationThread")}
               <select
                 value={target}
                 disabled={busy}
@@ -201,7 +205,7 @@ export function NativeInbox({
                   warn("");
                 }}
               >
-                <option value="">Nouveau fil</option>
+                <option value="">{sharingText("newThread")}</option>
                 {choices.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.title}
@@ -212,18 +216,20 @@ export function NativeInbox({
           )}
           {target ? (
             <p>
-              Agent du fil · {agent?.name ?? "indisponible"}. Choisis un nouveau fil pour changer
-              d’agent.
+              {sharingText(
+                "threadsAgentChooseNewThread",
+                agent?.name ?? sharingText("unavailable"),
+              )}
             </p>
           ) : (
             <label>
-              Agent destinataire
+              {sharingText("receivingAgent")}
               <select
                 value={agent?.id ?? ""}
                 disabled={busy}
                 onChange={(e) => assign(e.target.value)}
               >
-                <option value="">Choisir un agent</option>
+                <option value="">{sharingText("chooseAgent")}</option>
                 {agents
                   .filter((a) => a.available)
                   .map((a) => (
@@ -234,10 +240,10 @@ export function NativeInbox({
               </select>
             </label>
           )}
-          {!project && <p role="status">Ouvre d’abord un projet accessible.</p>}
+          {!project && <p role="status">{sharingText("firstOpenProjectCanAccess")}</p>}
           {project && !content && (
             <button className="b2 soft press" disabled={busy} onClick={() => void inspect(false)}>
-              Charger l’aperçu
+              {sharingText("loadPreview")}
             </button>
           )}
         </section>
@@ -247,7 +253,8 @@ export function NativeInbox({
               {content.files.map((f) => (
                 <div key={f.name}>
                   <p>
-                    <bdi>{f.name}</bdi> · {f.type} · {f.size} octets
+                    <bdi>{f.name}</bdi>
+                    {sharingText("bytes", f.type, f.size)}
                   </p>
                   {f.image && (
                     <>
@@ -265,14 +272,14 @@ export function NativeInbox({
                             )
                           }
                         />
-                        Inclure cette image
+                        {sharingText("includeImage")}
                       </label>
                     </>
                   )}
                 </div>
               ))}
               <label>
-                Texte du brouillon
+                {sharingText("draftText")}
                 <textarea
                   rows={7}
                   maxLength={45000}
@@ -281,22 +288,19 @@ export function NativeInbox({
                   onChange={(e) => write(e.target.value)}
                 />
               </label>
-              <p>
-                Relis les informations sensibles avant de continuer. Ce contenu sera ajouté après le
-                texte déjà présent. Les images seront préparées sur ton serveur.
-              </p>
+              <p>{sharingText("checkSensitiveInformationBeforeContinue")}</p>
               <strong>
-                {project.name} · {thread?.title ?? "Nouveau fil"} ·{" "}
-                {agent?.name ?? "Agent indisponible"}
+                {project.name} · {thread?.title ?? sharingText("newThread")} ·{" "}
+                {agent?.name ?? sharingText("agentUnavailable")}
               </strong>
             </section>
           </>
         )}
-        {busy && <p role="status">Vérification en cours…</p>}
+        {busy && <p role="status">{sharingText("checking")}</p>}
         {error && <p role="alert">{error}</p>}
         <div className="detail-actions">
           <button className="b2 soft press" onClick={cancel}>
-            Annuler
+            {tr("cancel")}
           </button>
           {project && content && (
             <button
@@ -306,7 +310,7 @@ export function NativeInbox({
               }
               onClick={() => void inspect(true)}
             >
-              Placer dans le brouillon
+              {sharingText("placeDraft")}
             </button>
           )}
         </div>

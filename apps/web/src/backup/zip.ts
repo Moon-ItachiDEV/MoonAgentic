@@ -1,3 +1,4 @@
+import { backupText } from "../i18n/messages/backup.ts";
 import { crc32 } from "../data-export.ts";
 
 export const MAX_ARCHIVE = 64 * 1024 * 1024;
@@ -5,7 +6,7 @@ export const MAX_THREADS = 2000;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 export function check(
   value: unknown,
-  detail = "Archive incomplète ou format ZIP incompatible.",
+  detail = backupText("incompleteArchiveIncompatibleZipFormat"),
 ): asserts value {
   if (!value) throw new Error(detail);
 }
@@ -13,16 +14,13 @@ export function decode(bytes: Uint8Array) {
   try {
     return utf8.decode(bytes);
   } catch {
-    throw new Error("Un fichier ne contient pas du texte UTF-8.");
+    throw new Error(backupText("fileDoesNotContainUtf"));
   }
 }
 /** Only the uncompressed ZIP dialect emitted by data-export. Never extract paths or
  * interpret untrusted HTML. Reconcile both directories and reject hidden bytes. */
 export async function readZip(data: Uint8Array<ArrayBuffer>, signal?: AbortSignal) {
-  check(
-    data.length <= MAX_ARCHIVE && data.length >= 22,
-    "Choisis un ZIP MoonAgentic de 64 Mio maximum.",
-  );
+  check(data.length <= MAX_ARCHIVE && data.length >= 22, backupText("chooseMoonagenticZip64Mib"));
   const view = new DataView(data.buffer, data.byteOffset, data.length);
   const u32 = (p: number) => view.getUint32(p, true);
   const u16 = (p: number) => view.getUint16(p, true);
@@ -76,7 +74,7 @@ export async function readZip(data: Uint8Array<ArrayBuffer>, signal?: AbortSigna
       !names.has(key) &&
         !/[\\:\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(file) &&
         file.split("/").every((p) => !!p && p !== "." && p !== ".."),
-      "Nom de fichier ambigu ou chemin non autorisé dans le ZIP.",
+      backupText("ambiguousFileNamePathNot"),
     );
     names.add(key);
     const bytes = data.subarray(start, start + size);
@@ -86,6 +84,6 @@ export async function readZip(data: Uint8Array<ArrayBuffer>, signal?: AbortSigna
     dir += 46 + len;
   }
   check(pos === central && dir === end);
-  check(!damaged.length, "Fichiers altérés (CRC) · " + damaged.join(" · "));
+  check(!damaged.length, backupText("damagedFilesCrc") + damaged.join(" · "));
   return files;
 }

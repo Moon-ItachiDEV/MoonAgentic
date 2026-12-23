@@ -1,3 +1,4 @@
+import { appText } from "../i18n/messages/app.ts";
 import { type ImageRef, isVideoMime } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { fetchPlaybackUrl, useAttachedImage } from "../attachments.ts";
@@ -60,14 +61,14 @@ function Thumbnail(props: { threadId: string; image: ImageRef; onOpen: () => voi
     return (
       <span className="u-img gone" title={props.image.name}>
         <I n="image" s={15} />
-        Image indisponible
+        {appText("imageUnavailable2")}
       </span>
     );
   }
   return (
     <button
       className="u-img"
-      aria-label={`Agrandir ${props.image.name}`}
+      aria-label={tr("enlarge", props.image.name)}
       title={props.image.name}
       disabled={!url}
       onClick={props.onOpen}
@@ -92,7 +93,7 @@ function VideoThumbnail(props: { threadId: string; image: ImageRef; onOpen: () =
   return (
     <button
       className="u-img vid"
-      aria-label={`Lire ${props.image.name}`}
+      aria-label={appText("play", props.image.name)}
       title={props.image.name}
       onClick={props.onOpen}
     >
@@ -129,7 +130,7 @@ function Shown(props: { threadId: string; image: ImageRef; onClose: () => void }
         url && (
           <a className="ivs press" href={url} download={props.image.name}>
             <I n="dl" s={18} />
-            Télécharger
+            {tr("download")}
           </a>
         )
       }
@@ -137,7 +138,7 @@ function Shown(props: { threadId: string; image: ImageRef; onClose: () => void }
       {url ? (
         <img src={url} alt={props.image.name} />
       ) : (
-        <span className="t2-spin" role="status" aria-label="Chargement" />
+        <span className="t2-spin" role="status" aria-label={tr("load")} />
       )}
     </Viewer>
   );
@@ -174,7 +175,7 @@ function ShownVideo(props: { threadId: string; image: ImageRef; onClose: () => v
       ({ url }) => !stop.signal.aborted && setStreamUrl(url),
       (err: unknown) =>
         !stop.signal.aborted &&
-        setError(err instanceof Error ? err.message : "Vidéo indisponible."),
+        setError(err instanceof Error ? err.message : appText("videoUnavailable")),
     );
     return () => stop.abort();
   }, [props.threadId, props.image.id]);
@@ -198,7 +199,7 @@ function ShownVideo(props: { threadId: string; image: ImageRef; onClose: () => v
         streamUrl && (
           <a className="ivs press" href={streamUrl} download={props.image.name}>
             <I n="dl" s={18} />
-            Télécharger
+            {tr("download")}
           </a>
         )
       }
@@ -214,10 +215,7 @@ function ShownVideo(props: { threadId: string; image: ImageRef; onClose: () => v
           {fallbackUrl && <img src={fallbackUrl} alt={props.image.name} />}
           <div className="ivc">
             <strong>{props.image.name}</strong>
-            <span>
-              Ce navigateur ne sait pas lire ce format vidéo. Tu peux la télécharger pour l'ouvrir
-              localement.
-            </span>
+            <span>{appText("browserCantPlayVideoFormat")}</span>
           </div>
         </div>
       ) : streamUrl ? (
@@ -232,7 +230,7 @@ function ShownVideo(props: { threadId: string; image: ImageRef; onClose: () => v
           onError={() => setUnsupported(true)}
         />
       ) : (
-        <span className="t2-spin" role="status" aria-label="Chargement" />
+        <span className="t2-spin" role="status" aria-label={tr("load")} />
       )}
     </Viewer>
   );

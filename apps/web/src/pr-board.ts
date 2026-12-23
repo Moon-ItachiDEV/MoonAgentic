@@ -1,3 +1,4 @@
+import { appText } from "./i18n/messages/app.ts";
 import { tr } from "./i18n/text.ts";
 // The side bar's « Pull requests » block: what GitHub last said of each thread's pull
 // request, put in the order the user deals with them. Pure, so it is easy to test.
@@ -189,12 +190,12 @@ export function canMerge(pr: PullRequestInfo): boolean {
 export function fixCiRequest(pr: PullRequestInfo): string {
   const failed = pr.checks.filter((c) => c.state === "failed").map((c) => c.name);
   return [
-    `La CI de la pull request #${pr.number} est rouge${failed.length ? ` : ${failed.join(", ")}` : ""}.`,
-    "Lis les journaux des checks en échec, corrige la cause, vérifie en local puis pousse sur la même branche.",
+    appText("ciPullRequestRed", pr.number, failed.length ? ` : ${failed.join(", ")}` : ""),
+    appText("readLogsFailedChecksFix"),
   ].join(" ");
 }
 
 /** What the thread's agent is asked when its pull request conflicts with its base. */
 export function conflictFixRequest(pr: PullRequestInfo): string {
-  return `La pull request #${pr.number} a des conflits avec ${pr.base}. Intègre ${pr.base} dans ta branche, résous les conflits sans perdre de travail, vérifie que tout passe, puis pousse.`;
+  return appText("pullRequestConflictsMergeInto", pr.number, pr.base, pr.base);
 }

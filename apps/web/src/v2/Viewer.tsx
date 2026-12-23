@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -48,7 +49,7 @@ export function Viewer(props: {
       aria-label={props.label}
     >
       <div className="ivt">
-        <button ref={close} className="ivb press" aria-label="Fermer" onClick={props.onClose}>
+        <button ref={close} className="ivb press" aria-label={tr("close")} onClick={props.onClose}>
           <I n="x" s={20} />
         </button>
       </div>

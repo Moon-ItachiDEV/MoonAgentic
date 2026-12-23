@@ -1,0 +1,181 @@
+import { chooser, translator } from "../text.ts";
+
+export const messages = {
+  couldntCheckUpdates: ["Vérification impossible : {1}", "Couldn’t check for updates: {1}"],
+  unknownReason: ["raison inconnue.", "unknown reason."],
+  newVersion: ["Nouvelle version", "New version"],
+  update: ["Mise à jour {1}", "Update {1}"],
+  installing: ["Installation de {1}…", "Installing {1}…"],
+  update2: ["la mise à jour", "the update"],
+  aboutInstall: ["Va s'installer", "About to install"],
+  released: ["Sortie", "Released"],
+  ready: ["Prête", "Ready"],
+  waitingTimeSlot: ["En attente du créneau", "Waiting for the time slot"],
+  threadsFinishedTheirWork: ["Fils au travail terminés", "Threads finished their work"],
+  databaseBackedUp: ["Base sauvegardée", "Database backed up"],
+  installing2: ["Installation", "Installing"],
+  restartReconnection: ["Redémarrage et reconnexion", "Restart and reconnection"],
+  newVersionMain: ["Nouvelle version sur main", "New version on main"],
+  updateReady: ["Mise à jour {1} prête", "Update {1} ready"],
+  chooseWhenInstall: ["Choisis quand l'installer.", "Choose when to install it."],
+  downloadReplaceApp: ["Télécharge-la pour remplacer l'app.", "Download it to replace the app."],
+  getGitPull: ["À récupérer avec git pull.", "Get it with git pull."],
+  gitClone: ["Clone git", "Git clone"],
+  downloading: ["Téléchargement", "Downloading"],
+  versionConfirmedAfterDatabaseOpen: [
+    "Version {1} confirmée après {2}. Base ouverte et serveur reconnecté. Vérifie les {3} travaux qui étaient actifs avant la copie.",
+    "Version {1} confirmed after {2}. Database open and server reconnected. Check the {3} tasks that were active before the copy.",
+  ],
+  availableVersionHasChangedRead: [
+    "La version disponible a changé. Relis les nouveautés avant de confirmer.",
+    "The available version has changed. Read what’s new again before confirming.",
+  ],
+  installerDidNotConfirmStarted: [
+    "Le programme d’installation n’a pas confirmé le démarrage.",
+    "The installer did not confirm that it started.",
+  ],
+  backupDidNotCompleteCheck: [
+    "La sauvegarde n’a pas abouti. Vérifie l’espace libre.",
+    "The backup did not complete. Check the free space.",
+  ],
+  preparationInterruptedNoAutomaticRestart: [
+    "La préparation a été interrompue. Aucun redémarrage automatique.",
+    "Preparation was interrupted. No automatic restart.",
+  ],
+  someWorkStartedMeantimeChoose: [
+    "Un travail a démarré entre-temps. Choisis un nouveau créneau.",
+    "Some work started in the meantime. Choose a new time slot.",
+  ],
+  timeSlotHasExpiredChoose: [
+    "Le créneau a expiré. Choisis une autre heure.",
+    "The time slot has expired. Choose another time.",
+  ],
+  requestCancelled: ["Demande annulée.", "Request cancelled."],
+  restartDidNotConfirmExpected: [
+    "La relance n’a pas confirmé la version attendue. Version active · {1}.",
+    "The restart did not confirm the expected version. Active version · {1}.",
+  ],
+  update3: ["Mise à jour {1} · {2}", "Update {1} · {2}"],
+  chooseTimeSlotWithinNext: [
+    "Choisis un créneau futur dans les trente prochains jours.",
+    "Choose a time slot within the next thirty days.",
+  ],
+  requestNotSentCheckConnection: [
+    "Demande non transmise. Vérifie la connexion.",
+    "Request not sent. Check the connection.",
+  ],
+  localTimeSlotServerWaits: [
+    "Créneau local · {1} – {2}. Le serveur attend la fin des travaux.",
+    "Local time slot · {1} – {2}. The server waits for the work to finish.",
+  ],
+  chooseTimeSlot: ["Choisir un créneau", "Choose a time slot"],
+  timeDeviceAppWaitsOne: [
+    "Heure de cet appareil. L’application attend une heure au plus que les travaux se terminent. Si elle est fermée, le créneau est annulé.",
+    "Time on this device. The app waits one hour at most for the work to finish. If it is closed, the time slot is cancelled.",
+  ],
+  startTimeSlot: ["Début du créneau", "Start of the time slot"],
+  installTimeIfAvailable: [
+    "Installer à cette heure si disponible",
+    "Install at this time if available",
+  ],
+  whatsNew: ["Nouveautés", "What’s new"],
+  more: ["{1} de plus", "{1} more"],
+  databaseBackup: ["Sauvegarde de la base", "Database backup"],
+  replacingApp: ["Remplacement de l'app", "Replacing the app"],
+  copied: ["Copiée", "Copied"],
+  copyCommand: ["Copier la commande", "Copy the command"],
+  updateInstalled: ["Mise à jour installée", "Update installed"],
+  installed: ["Installée", "Installed"],
+  requested: ["Demandée {1}", "Requested {1}"],
+  was: ["était {1}", "was {1}"],
+  current: ["actuelle {1}", "current {1}"],
+  later: ["Plus tard", "Later"],
+  confirmShutdown: ["Confirmer l’arrêt", "Confirm the shutdown"],
+  installNow: ["Installer maintenant", "Install now"],
+  continue: ["Continuer", "Continue"],
+  downloadDmg: ["Télécharger le .dmg", "Download the .dmg"],
+  now: ["Maintenant", "Now"],
+  whenNothingRunning: ["Quand rien ne tourne", "When nothing is running"],
+  install: ["Installer", "Install"],
+  installingMoonagentic: ["Installation de MoonAgentic {1}", "Installing MoonAgentic {1}"],
+  moonagenticInstalled: ["MoonAgentic {1} installée", "MoonAgentic {1} installed"],
+  windowsDesktopApp: ["App de bureau Windows", "Windows desktop app"],
+  macDesktopApp: ["App de bureau Mac", "Mac desktop app"],
+  cloneStartedPnpmStart: ["Clone lancé avec pnpm start", "Clone started with pnpm start"],
+  startedDevelopmentUpdatesDoneHand: [
+    "Lancée pour le développement : les mises à jour se font à la main",
+    "Started for development: updates are done by hand",
+  ],
+  checked: [" · vérifiée {1}", " · checked {1}"],
+  updates: ["Mises à jour", "Updates"],
+  moonagenticTellsWhenNewVersion: [
+    "MoonAgentic te dit quand une nouvelle version est prête, et s'installe en un geste.",
+    "MoonAgentic tells you when a new version is ready, and installs it in one tap.",
+  ],
+  upDate: ["À jour", "Up to date"],
+  check: ["Vérifier", "Check"],
+  lastRestart: ["Dernière reprise", "Last restart"],
+  downloadFailed: ["Le téléchargement a échoué", "The download failed"],
+  install2: ["Installer…", "Install…"],
+  view: ["Voir", "View"],
+  lookNewVersions: ["Chercher les nouvelles versions", "Look for new versions"],
+  regularlyEachTimeAppOpens: [
+    "Régulièrement, et à chaque ouverture de l'app",
+    "Regularly, and each time the app opens",
+  ],
+  notifyMyDevices: ["Prévenir sur mes appareils", "Notify my devices"],
+  notificationPhoneWhenVersionComes: [
+    "Une notification sur ton téléphone quand une version sort",
+    "A notification on your phone when a version comes out",
+  ],
+  startup: ["Démarrage", "Startup"],
+  soAgentsWorkEvenWhen: [
+    "Pour que tes agents travaillent même quand tu n'es pas là.",
+    "So that your agents work even when you’re away.",
+  ],
+  openLogin: ["Ouvrir à la connexion", "Open at login"],
+  startWindows: ["Lancer avec Windows", "Start with Windows"],
+  startWhenSessionOpens: ["Lancer à l'ouverture de la session", "Start when the session opens"],
+  preventSleep: ["Empêcher la veille", "Prevent sleep"],
+  sleepCanSuspendMissionsConnections: [
+    "La veille peut suspendre les missions et les connexions. Consulte l’icône du bureau pour voir si l’anti-veille est active.",
+    "Sleep can suspend missions and connections. Look at the desktop icon to see whether sleep prevention is on.",
+  ],
+  periodActivity: ["Période d’activité", "Period of activity"],
+  windowsScreenMayStayPlugged: [
+    "Sur Windows, l’écran peut rester allumé. Le mode secteur attend une alimentation confirmée.",
+    "On Windows, the screen may stay on. The plugged-in mode waits for confirmed power.",
+  ],
+  whenPreventSleep: ["Quand empêcher la veille", "When to prevent sleep"],
+  appOpen: ["App ouverte", "App open"],
+  workProgress: ["Travail en cours", "Work in progress"],
+  plugged: ["Sur secteur", "Plugged in"],
+  workingWhilePlugged: ["Travail sur secteur", "Working while plugged in"],
+  newVersionReady: ["Nouvelle version prête", "New version ready"],
+} as const;
+export const updatesText = translator(messages);
+
+/** Singular, then plural, in each language. */
+export const plurals = {
+  commitsWaiting: [
+    ["commit à récupérer", "commits à récupérer"],
+    ["commit to pull", "commits to pull"],
+  ],
+  commitsToPull: [
+    ["{1} commit à récupérer", "{1} commits à récupérer"],
+    ["{1} commit to pull", "{1} commits to pull"],
+  ],
+  waitingThreads: [
+    ["Attend {1} fil", "Attend {1} fils"],
+    ["Waiting for {1} thread", "Waiting for {1} threads"],
+  ],
+  threadsWorking: [
+    ["{1} fil au travail", "{1} fils au travail"],
+    ["{1} thread working", "{1} threads working"],
+  ],
+  mergedPrs: [
+    ["{1} PR fusionnée", "{1} PR fusionnées"],
+    ["{1} merged PR", "{1} merged PRs"],
+  ],
+} as const;
+export const updatesCount = chooser(plurals);
