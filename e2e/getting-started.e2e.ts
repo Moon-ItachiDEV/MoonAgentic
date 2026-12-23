@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import type { Page } from "playwright";
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { startE2e, type E2eEnv } from "./harness.ts";
@@ -8,6 +9,15 @@ beforeAll(async () => {
   env = await startE2e({ prefix: "moon-welcome-" });
 });
 afterAll(() => env?.stop());
+
+/** Opens the first steps from Réglages › Général, where they stay once there is a project. */
+async function fromSettings(page: Page) {
+  await page.goto(new URL("/reglages/general", env.url).href);
+  await page
+    .locator(".it.ro", { hasText: /Premiers pas|First steps/ })
+    .getByRole("button", { name: /^(Ouvrir|Open)/ })
+    .click();
+}
 
 it("lets ten fresh visitors finish a simulated mission, retry the refusal and erase every local choice without a transmission", async () => {
   const real = join(env.dir, "untouched");
@@ -71,8 +81,14 @@ it(
       );
       const project = join(env.dir, "prive-interne");
       mkdirSync(project);
+      await byBtn(page, /Premiers pas/).waitFor();
       await addProject(page, project);
-      await byBtn(page, /Premiers pas/).click();
+      // With a project, the home is the user's own again: the first steps stay in the settings.
+      await page.goto(new URL("/", env.url).href);
+      await page.locator("#scr[data-connected=yes]").waitFor();
+      await page.locator(".greet h1").waitFor();
+      expect(await byBtn(page, /Premiers pas/).count()).toBe(0);
+      await fromSettings(page);
       const desk = byDlg(page, "Premiers pas");
       await byBtn(desk, "Vérifier la configuration").click();
       await desk.getByLabel("Agent à vérifier").selectOption("demo");
@@ -109,8 +125,7 @@ it("keeps the in-memory exercise and its diagnostics readable when the language 
         localStorage.setItem("moonagentic.language", "en");
         localStorage.setItem("moonagentic.pseudo", "1");
       });
-      await page.reload();
-      await byBtn(page, /First steps/).tap();
+      await fromSettings(page);
       const desk = byDlg(page, /First steps/);
       const fits = async () =>
         expect(

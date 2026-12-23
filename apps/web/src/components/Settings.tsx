@@ -290,7 +290,7 @@ export function Toggle(props: {
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** One-click redacted crash & multi-agent performance report export in Réglages › Général. */
-function DiagnosticsGroup() {
+function DiagnosticsGroup({ onFirstSteps }: { onFirstSteps: () => void }) {
   const [busy, setBusy] = useState<"copy" | "download" | null>(null);
   const [done, setDone] = useState<"copy" | "download" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -361,6 +361,11 @@ function DiagnosticsGroup() {
         <small>{tr("diagnosticsHint")}</small>
       </div>
       <div className="ins">
+        <Row title={tr("firstStepsTitle")} text={tr("firstStepsHint")}>
+          <button className="mini press" aria-haspopup="dialog" onClick={onFirstSteps}>
+            {tr("open")}
+          </button>
+        </Row>
         <Row title={tr("pathTitle")} text={tr("pathInfo")}>
           <JourneyLauncher />
         </Row>
@@ -400,6 +405,8 @@ interface PageProps {
   mcpSecretsError?: string | null;
   hermes: HermesStatus | null;
   onPickProject: (id: string) => void;
+  /** The home stops offering the first steps once there is a project: they stay here. */
+  onFirstSteps: () => void;
 }
 
 /** What the pages share with the layer: GitHub as the server reports it, and its sheet. */
@@ -678,7 +685,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
             </Row>
           </div>
           <AppUpdateSettings row={Row} toggle={Toggle} />
-          <DiagnosticsGroup />
+          <DiagnosticsGroup onFirstSteps={props.onFirstSteps} />
         </>
       );
     }

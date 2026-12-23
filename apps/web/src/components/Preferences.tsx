@@ -154,8 +154,11 @@ export function Preferences(props: {
   const { agents, favorites, coordinator } = props;
   return (
     <PrefPage text={tr("rolesHint")}>
-      <CompareModels agents={agents} />
-      <PrefSection title={tr("roleModels")} text={tr("fallbackHint")}>
+      <PrefSection
+        title={tr("roleModels")}
+        text={tr("fallbackHint")}
+        action={<CompareModels agents={agents} className="pfb" />}
+      >
         {ROLES.map((role) => (
           <PrefRow
             key={role}

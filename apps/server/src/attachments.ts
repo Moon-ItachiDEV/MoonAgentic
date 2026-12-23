@@ -43,6 +43,8 @@ export const MAX_SIDECAR_FRAME_BYTES = 2 * 1024 * 1024;
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 /** How many attachments may wait for their message at once. */
 export const MAX_PENDING = 64;
+/** How many receipts of transfers already over are kept, so that none is sent twice. */
+export const MAX_RECEIPTS = MAX_PENDING * 16;
 const DRAFT_CANCEL_MS = 2 * 60_000;
 interface DraftTransfer {
   cancelled: boolean;
@@ -284,15 +286,33 @@ export class Attachments {
     ];
   }
 
+  /**
+   * The files waiting here, a transfer left halfway included. A receipt alone is not one: it
+   * outlives its file, once sent, cancelled or refused.
+   */
   private pendingCount(folder: string): number {
-    const ids = new Set<string>();
-    for (const file of readdirSync(folder)) {
-      if (file.endsWith(".tmp") || file.endsWith(".frames")) continue;
-      if (file.endsWith(".receipt.json")) ids.add(file.slice(0, -".receipt.json".length));
-      else if (file.endsWith(".part")) ids.add(file.slice(0, -".part".length));
-      else if (!file.endsWith(".json")) ids.add(file.replace(/\.[^.]+$/, ""));
-    }
-    return ids.size;
+    return readdirSync(folder).filter(
+      (file) => !file.endsWith(".json") && !file.endsWith(".tmp") && !file.endsWith(".frames"),
+    ).length;
+  }
+
+  /** Makes room for one more receipt: the oldest whose file waits here no more go first. */
+  private trimReceipts(folder: string): void {
+    const names = new Set(readdirSync(folder));
+    const over = [...names].filter((name) => {
+      if (!name.endsWith(".receipt.json")) return false;
+      const id = name.slice(0, -".receipt.json".length);
+      return !names.has(`${id}.part`) && !names.has(`${id}.json`);
+    });
+    if (over.length < MAX_RECEIPTS) return;
+    const byAge = over
+      .map((name) => {
+        const file = path.join(folder, name);
+        return { file, at: statSync(file).mtimeMs };
+      })
+      .sort((x, y) => x.at - y.at);
+    for (const { file } of byAge.slice(0, over.length - MAX_RECEIPTS + 1))
+      rmSync(file, { force: true });
   }
 
   private about(folder: string, id: string): ImageRef | undefined {
@@ -454,6 +474,7 @@ export class Attachments {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       if (this.pendingCount(dir) >= MAX_PENDING)
         throw new AttachmentRefused("Trop de fichiers en attente.", 429);
+      this.trimReceipts(dir);
       m = {
         mime,
         digest,

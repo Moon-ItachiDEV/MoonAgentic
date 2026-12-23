@@ -13,6 +13,37 @@ import * as ui from "./ui.ts";
 const { byAlert, byBtn, byDlg, byItem, byNav, byRadio, byRegion, bySwitch, gone, poll } = ui;
 const { addProject, DESK, PHONE, pickAgent, ready, say, scrollWidth, setAccess, shot } = ui;
 
+/** The desktop shell as the page sees it: its sleep is played by `power` and `shown` events. */
+function stubDesktop(page: Page) {
+  return page.addInitScript(() => {
+    const on = (event: string, f: (value: unknown) => void) => {
+      const receive = (e: Event) => f((e as CustomEvent).detail);
+      window.addEventListener(event, receive);
+      return () => window.removeEventListener(event, receive);
+    };
+    Object.assign(window, {
+      moonDesktop: {
+        notify: async () => "unsupported",
+        close: () => {},
+        onOpen: () => {},
+        onPower: (f: (s: unknown) => void) => on("power", f),
+        onVisible: (f: (s: unknown) => void) => on("shown", f),
+        saveView: (value: string | null) => {
+          if (value) sessionStorage.setItem("view-test", value);
+          else sessionStorage.removeItem("view-test");
+        },
+        takeView: async () => {
+          const v = sessionStorage.getItem("view-test");
+          sessionStorage.removeItem("view-test");
+          return v;
+        },
+      },
+    });
+  });
+}
+const powerOf = (page: Page) => (detail: "suspend" | "resume") =>
+  page.evaluate((d) => window.dispatchEvent(new CustomEvent("power", { detail: d })), detail);
+
 describe("git, review, project settings, artifacts, images, and on-demand screens", () => {
   let env: E2eEnv;
   beforeAll(async () => {
@@ -20,8 +51,14 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
   });
   afterAll(() => env?.stop());
 
-  const worktreesDir = () => path.join(env.dataDir, "worktrees");
-  const listWorktrees = () => (existsSync(worktreesDir()) ? readdirSync(worktreesDir()) : []);
+  /** The folder of the repository's only thread. Asked of git: under « worktrees », the thread
+   * of the test before may still be getting its own. */
+  const worktreeOf = (repo: string) => {
+    const all = git(repo, "worktree", "list", "--porcelain").matchAll(/^worktree (.+)$/gm);
+    const threads = [...all].slice(1).map(([, folder]) => path.normalize(folder!.trim()));
+    expect(threads).toHaveLength(1);
+    return threads[0]!;
+  };
   const run = <T>(
     opts: Parameters<E2eEnv["openPage"]>[0],
     fn: (page: Page, errors: Error[]) => Promise<T>,
@@ -34,15 +71,13 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
     run(undefined, async (page, errors) => {
       const repo = path.join(env.dir, repoName);
       initE2eGitRepo(repo, files);
-      const before = new Set(listWorktrees());
       await addProject(page, repo);
       await ready(page);
       await pickAgent(page);
       await setAccess(page, /Accès complet/);
       await say(page, "Corrige la réponse");
       await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
-      const branch = listWorktrees().find((d) => !before.has(d))!;
-      const out = await fn({ page, repo, folder: path.join(worktreesDir(), branch), errors });
+      const out = await fn({ page, repo, folder: worktreeOf(repo), errors });
       expect(errors).toEqual([]);
       return out;
     });
@@ -54,41 +89,13 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         const note = path.join(folder, "notes.md");
         writeFileSync(note, "Relire ce passage.\n");
         writeFileSync(path.join(folder, "autre.md"), "Exclure ce fichier.\n");
-        await page.addInitScript(() => {
-          const on = (event: string, f: (value: unknown) => void) => {
-            const receive = (e: Event) => f((e as CustomEvent).detail);
-            window.addEventListener(event, receive);
-            return () => window.removeEventListener(event, receive);
-          };
-          Object.assign(window, {
-            moonDesktop: {
-              notify: async () => "unsupported",
-              close: () => {},
-              onOpen: () => {},
-              onPower: (f: (s: unknown) => void) => on("power", f),
-              onVisible: (f: (s: unknown) => void) => on("shown", f),
-              saveView: (value: string | null) => {
-                if (value) sessionStorage.setItem("view-test", value);
-                else sessionStorage.removeItem("view-test");
-              },
-              takeView: async () => {
-                const v = sessionStorage.getItem("view-test");
-                sessionStorage.removeItem("view-test");
-                return v;
-              },
-            },
-          });
-        });
+        await stubDesktop(page);
         await page.reload();
         const panel = byDlg(page, "Modifications"),
           file = byDlg(page, "notes.md");
         const tick = (name: string) =>
           panel.getByRole("checkbox", { name: "Envoyer " + name, exact: true });
-        const power = (detail: string) =>
-          page.evaluate(
-            (detail) => window.dispatchEvent(new CustomEvent("power", { detail })),
-            detail,
-          );
+        const power = powerOf(page);
         await byBtn(page, /^Modifications/).click();
         await tick("autre.md").uncheck();
         await byBtn(panel, /^notes\.md/).click();
@@ -130,6 +137,96 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       }),
     90000,
   );
+
+  it("keeps an unsent first message and its image through a sleep, out of sight meanwhile", () =>
+    run(undefined, async (page, errors) => {
+      const repo = path.join(env.dir, "wake-draft");
+      initE2eGitRepo(repo);
+      await stubDesktop(page);
+      await page.reload();
+      await addProject(page, repo);
+      await ready(page);
+      await pickAgent(page);
+      const power = powerOf(page);
+      const joined = page.locator("#cmp.hasatt img");
+      await composerOf(page).fill("Première demande pas encore envoyée");
+      await page
+        .locator('input[type="file"]')
+        .first()
+        .setInputFiles({
+          name: "capture.png",
+          mimeType: "image/png",
+          buffer: png(40, 30, [200, 30, 30]),
+        });
+      await joined.first().waitFor();
+      await byBtn(page, "Envoyer", true).and(page.locator(":enabled")).waitFor();
+      // Twice: Windows may sleep again before the access was checked.
+      await power("suspend");
+      await power("resume");
+      await power("suspend");
+      await page.getByText("Fenêtre en veille").waitFor();
+      expect(await composerOf(page).isVisible()).toBe(false);
+      expect(await joined.first().isVisible()).toBe(false);
+      await power("resume");
+      await page.getByText(/Aucune action rejouée/).waitFor();
+      await byBtn(page, "Compris", true).click();
+      expect(await composerOf(page).inputValue()).toBe("Première demande pas encore envoyée");
+      expect(await joined.count()).toBe(1);
+      // The server still holds the image: the message leaves with it.
+      await byBtn(page, "Envoyer", true).click();
+      await poll(() => new URL(page.url()).pathname).toMatch(/^\/t\//);
+      const sent = page.locator("#view img[alt='capture.png']").first();
+      await sent.waitFor();
+      await poll(() => sent.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(40);
+      expect(errors).toEqual([]);
+    }));
+
+  it("checks an open review again after a sleep the page lived through", () =>
+    withWorktree("wake-kept", async ({ page, folder }) => {
+      writeFileSync(path.join(folder, "notes.md"), "Relire ce passage.\n");
+      writeFileSync(path.join(folder, "autre.md"), "Garder ce fichier.\n");
+      await stubDesktop(page);
+      await page.reload();
+      await composerOf(page).fill("Suite à écrire");
+      const panel = byDlg(page, "Modifications");
+      const tick = (name: string) =>
+        panel.getByRole("checkbox", { name: "Envoyer " + name, exact: true });
+      const power = powerOf(page);
+      await byBtn(page, /^Modifications/).click();
+      await tick("autre.md").uncheck();
+      await tick("autre.md").check();
+      await power("suspend");
+      await page.getByText("Fenêtre en veille").waitFor();
+      writeFileSync(path.join(folder, "notes.md"), "Changé pendant la veille.\n");
+      await power("resume");
+      await page.getByText(/Aucune action rejouée/).waitFor();
+      await byBtn(page, "Compris", true).click();
+      await panel.getByText(/Fichier déplacé, modifié/).waitFor();
+      expect(await tick("autre.md").isChecked()).toBe(true);
+      expect(await tick("notes.md").isChecked()).toBe(false);
+      await byBtn(panel, "Fermer", true).first().click();
+      expect(await composerOf(page).inputValue()).toBe("Suite à écrire");
+    }));
+
+  it("asks for the changes again when the connection drops before they come", () =>
+    withWorktree("review-cut", async ({ page, folder }) => {
+      writeFileSync(path.join(folder, "notes.md"), "Relire ce passage.\n");
+      let asked = 0;
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        const server = socket.connectToServer();
+        socket.onMessage((message) => {
+          if (typeof message === "string" && message.includes('"workspace.review"') && !asked++)
+            return void socket.close({ code: 1012 });
+          server.send(message);
+        });
+      });
+      await page.reload();
+      await byBtn(page, /^Modifications/).click();
+      await byDlg(page, "Modifications")
+        .getByRole("checkbox", { name: "Envoyer notes.md", exact: true })
+        .waitFor({ timeout: 15_000 });
+      expect(asked).toBeGreaterThan(1);
+    }));
 
   describe("cleaning a project's branches", () => {
     it("deletes the merged moon/* branch after asking, and keeps the other", () => {

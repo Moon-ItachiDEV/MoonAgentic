@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
 import type { ServerMessage } from "@moonagentic/protocol";
@@ -734,12 +735,13 @@ describe("what a checkpoint, a step back and the review read", () => {
 });
 
 describe("checkpoint previews and per-file recovery", () => {
-  async function trackedLines(ending: "lf" | "crlf") {
+  async function trackedLines(ending: "lf" | "crlf", prepare?: (repo: string) => void) {
     const { hub, open, ws, store, repo } = repository();
     H.git(repo, "config", "core.autocrlf", "false");
     H.git(repo, "config", "core.safecrlf", "false");
     wr(j(repo, ".gitattributes"), "*.md text eol=" + ending + "\n");
     H.git(repo, "add", ".gitattributes");
+    prepare?.(repo);
     H.git(repo, "commit", "-m", "Define the checkout conversion");
     const id = await open();
     const dir = ws(id).path;
@@ -765,7 +767,7 @@ describe("checkpoint previews and per-file recovery", () => {
         source: p.source!,
         paths: ["README.md"],
       });
-    return { preview, restore, dir, id };
+    return { preview, restore, dir, id, hub, client, item };
   }
 
   it("detects an edit made after the preview even when Git removes the only changed bytes", async () => {
@@ -926,6 +928,36 @@ describe("checkpoint previews and per-file recovery", () => {
       eq(userTexts(id), ["Un"]);
     });
   }
+
+  it("goes back over more files than the preview lists, and says how many it leaves out", async () => {
+    // Tracked files taken away, not new ones: each step would read them all again, which
+    // takes Windows a while.
+    const many = Array.from({ length: 1001 }, (_, i) => `many/${String(i).padStart(4, "0")}.txt`);
+    const { dir, preview, id, hub, client, item } = await trackedLines("lf", (repo) => {
+      const blob = H.git(repo, "rev-parse", "HEAD:README.md");
+      const input = many.map((file) => `100644 ${blob}\t${file}\n`).join("");
+      execFileSync("git", ["update-index", "--index-info"], { cwd: repo, input });
+    });
+    expect(ex(dir, many.at(-1)!)).toBe(true);
+    fs.rmSync(j(dir, "many"), { recursive: true });
+    wr(j(dir, "new.txt"), "new\n");
+    const shown = await preview();
+    expect([shown.files.length, shown.omitted]).toEqual([1000, 2]);
+    await hub.handle(client, {
+      type: "thread.restore",
+      requestId: "all",
+      threadId: id,
+      itemId: item.id,
+      expected: shown.expected!,
+    });
+    expect([many.filter((file) => ex(dir, file)).length, ex(dir, "new.txt")]).toEqual([
+      1001,
+      false,
+    ]);
+    // All of them are in the copy kept first, not only those the preview showed.
+    const copy = await preview(false);
+    expect([copy.files.length, copy.omitted]).toEqual([1000, 2]);
+  });
 
   it("handles file/directory replacement, blocks ignored and empty untracked dirs, replays pending restores idempotently, and preserves ACP session on stale restore", async () => {
     const { hub, open, restart, ws, store } = repository();

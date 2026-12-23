@@ -1,6 +1,6 @@
+import { STUDIO_DB as database } from "../local-databases.ts";
 import { emptyBoard, type Board } from "./board.ts";
 
-const database = "moonagentic.artifact-studio";
 function access(key: string, next?: Board, allowed?: () => boolean) {
   return new Promise<Board>((resolve, reject) => {
     const db = indexedDB.open(database, 1);
@@ -37,13 +37,6 @@ function access(key: string, next?: Board, allowed?: () => boolean) {
       conn.close();
     };
   });
-}
-export function purgeStudio() {
-  try {
-    if (typeof indexedDB !== "undefined") indexedDB.deleteDatabase(database);
-  } catch {
-    // Private mode can deny storage. Session removal must still continue.
-  }
 }
 export const loadBoard = (key: string) => access(key);
 export const saveBoard = (key: string, next: Board, valid: () => boolean) =>

@@ -76,6 +76,10 @@ export const plurals = {
     ["{1} fichier concerné", "{1} fichiers concernés"],
     ["{1} file affected", "{1} files affected"],
   ],
+  unlistedFiles: [
+    ["{1} autre fichier non listé", "{1} autres fichiers non listés"],
+    ["{1} more file not listed", "{1} more files not listed"],
+  ],
   reportSkipped: [
     ["{1} fichier hors de ce relevé.", "{1} fichiers hors de ce relevé."],
     ["{1} file missing from this report.", "{1} files missing from this report."],

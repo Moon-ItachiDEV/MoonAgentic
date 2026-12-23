@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { startE2e, type E2eEnv } from "./harness.ts";
-import { byBtn, byDlg, withPage, poll } from "./ui.ts";
+import { IPHONE, byBtn, byDlg, bySearch, withPage, poll } from "./ui.ts";
 
 let env: E2eEnv;
 beforeAll(async () => {
@@ -45,7 +45,7 @@ beforeAll(async () => {
 });
 afterAll(() => env?.stop());
 const pages = [
-  ["/", ".practice-start"],
+  ["/", ".greet h1"],
   ["/projets", ".pjnew"],
   ["/p/atelier", ".empty.cst button.newth"],
   ["/planner", ".pnhero.h1"],
@@ -66,7 +66,7 @@ const small = {
   reducedMotion: "reduce" as const,
 };
 const headlines: Record<string, string> = {
-  "/": "First steps",
+  "/": "Projects",
   "/projets": "New project",
   "/p/atelier": "Enable coordinator",
   "/planner": "Calendar",
@@ -174,6 +174,75 @@ it.each([
       expect(errors).toEqual([]);
     }),
   60000,
+);
+
+it("leaves a tapped search field its own look, and rings what the keyboard reaches", () =>
+  withPage(env, { ...IPHONE, path: "/projets" }, async (page) => {
+    const ring = () =>
+      page.evaluate(() => {
+        const style = getComputedStyle(document.activeElement!);
+        return style.outlineStyle === "none" ? "none" : style.outlineWidth;
+      });
+    for (const [route, name] of [
+      ["/projets", ".pjs input"],
+      ["/planner", ".pnsf input"],
+      ["/reglages/memory", ".memq input"],
+    ] as const) {
+      await page.goto(new URL(route, env.url).href);
+      const field = page.locator(name).first();
+      await field.tap();
+      expect(await field.evaluate((input) => input === document.activeElement), route).toBe(true);
+      expect(await ring(), route).toBe("none");
+    }
+    await page.goto(new URL("/projets", env.url).href);
+    await bySearch(page, /^Chercher un projet/).tap();
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BUTTON");
+    expect(await ring()).toBe("2px");
+    // Reinforced contrast was asked for: there the field is ringed as well.
+    await page.evaluate(() =>
+      localStorage.setItem("moonagentic.reading", JSON.stringify({ scale: 100, contrast: true })),
+    );
+    await page.reload();
+    await bySearch(page, /^Chercher un projet/).tap();
+    expect(await ring()).toBe("3px");
+  }));
+
+it.each([360, 390])("keeps search, sort and creation on one line on a phone (%i px)", (width) =>
+  withPage(env, { ...IPHONE, viewport: { width, height: 812 }, path: "/projets" }, async (page) => {
+    const bar = page.locator(".pjbar");
+    await byBtn(bar, /^Nouveau projet/).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const middles = await bar.evaluate((row) =>
+      [...row.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return Math.round(box.top + box.height / 2);
+      }),
+    );
+    expect(new Set(middles).size, String(middles)).toBe(1);
+  }),
+);
+
+it.each([360, 390])("keeps a role's model and its backup on one line on a phone (%i px)", (width) =>
+  withPage(
+    env,
+    { ...IPHONE, viewport: { width, height: 812 }, path: "/reglages/preferences" },
+    async (page) => {
+      const role = page.locator(".pfr.wrap .pfc").first();
+      await role.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      const pickers = await role.locator(".pfsel").evaluateAll((all) =>
+        all.map((picker) => {
+          const box = picker.getBoundingClientRect();
+          const name = picker.querySelector(".pfv")!;
+          return { top: box.top, bottom: box.bottom, cut: name.scrollWidth > name.clientWidth + 1 };
+        }),
+      );
+      expect(pickers).toHaveLength(2);
+      expect(pickers[1]).toEqual(pickers[0]);
+      expect(pickers[0]!.cut).toBe(false);
+    },
+  ),
 );
 
 import { assignments, missions } from "./keyboard-missions.ts";

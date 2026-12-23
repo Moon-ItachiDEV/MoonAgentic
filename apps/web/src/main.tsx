@@ -48,7 +48,9 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary fallback={(error, reload) => <AppFailed error={error} reload={reload} />}>
       {shell?.onPower ? (
-        <DesktopSession shell={shell}>{(view) => <App restored={view} />}</DesktopSession>
+        <DesktopSession shell={shell}>
+          {(view, wakes) => <App restored={view} wakes={wakes} />}
+        </DesktopSession>
       ) : (
         <App />
       )}

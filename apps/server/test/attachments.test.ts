@@ -15,6 +15,7 @@ import {
   cleanName,
   MAX_INLINE_IMAGE_BYTES,
   MAX_PENDING,
+  MAX_RECEIPTS,
   PENDING_TTL_MS,
   PLAYBACK_TICKET_TTL_MS,
   sniffAttachment,
@@ -409,7 +410,50 @@ describe("drafts removed before the browser obtains the attachment id", () => {
     expect((await upload()).id).not.toBe(first.id);
   });
 
-  it("counts abandoned receipt files toward MAX_PENDING and sweeps paired .part cleanly", async () => {
+  it("never refuses a file for transfers already sent, cancelled or damaged", async () => {
+    const { dir, images } = setup();
+    const digest = createHash("sha256").update(PNG).digest("hex");
+    const send = (key: string, sum = digest) =>
+      images.receiveChunk("a", key, { name: "x", offset: 0, total: PNG.length, digest: sum }, PNG);
+    const sent = randomUUID();
+    for (let i = 0; i < MAX_PENDING; i++) {
+      const key = i === 0 ? sent : randomUUID();
+      if (i % 3 === 2) {
+        await expect(send(key, "0".repeat(64))).rejects.toMatchObject({ status: 422 });
+        continue;
+      }
+      const { image } = await send(key);
+      if (i % 3 === 1) images.cancelTransfer("a", key);
+      else images.bind("fil", [image!.id]);
+    }
+    // None of them waits here any more, whichever way the next file comes.
+    expect(images.add(PNG)).toMatchObject({ mime: "image/png" });
+    await expect(images.addStream(Readable.from([PNG]))).resolves.toMatchObject({
+      mime: "image/png",
+    });
+    await expect(send(randomUUID())).resolves.toMatchObject({ offset: PNG.length });
+    // Its receipt still keeps the first from being sent twice.
+    await expect(send(sent)).rejects.toMatchObject({ status: 410 });
+
+    // They do not pile up either: past the limit the oldest go, never one still waiting.
+    const pending = path.join(dir, "pending");
+    const { utimesSync, writeFileSync } = await import("node:fs");
+    const receipts = () => readdirSync(pending).filter((f) => f.endsWith(".receipt.json"));
+    const waiting = receipts().filter((f) =>
+      readdirSync(pending).includes(f.replace(".receipt.json", ".json")),
+    );
+    expect(waiting).toHaveLength(1);
+    for (const [i, file] of receipts().entries())
+      utimesSync(path.join(pending, file), Date.now() / 1000, Date.now() / 1000 - 600 + i);
+    const old = JSON.stringify({ expires: Date.now() + PENDING_TTL_MS });
+    while (receipts().length < MAX_RECEIPTS + 40)
+      writeFileSync(path.join(pending, `${randomUUID()}.receipt.json`), old);
+    await send(randomUUID());
+    expect(receipts().length).toBeLessThanOrEqual(MAX_RECEIPTS + 2);
+    expect(receipts()).toEqual(expect.arrayContaining(waiting));
+  });
+
+  it("counts abandoned transfers toward MAX_PENDING and sweeps paired .part cleanly", async () => {
     let now = Date.now();
     const { dir, images } = setup(() => now);
     const pending = path.join(dir, "pending");
@@ -440,8 +484,9 @@ describe("drafts removed before the browser obtains the attachment id", () => {
       data.subarray(0, UPLOAD_CHUNK),
     );
 
-    // Fill MAX_PENDING with receipts (no .part files) and verify the next new transfer is refused with 429.
-    for (let i = 0; i < 64; i++) {
+    // Fill MAX_PENDING with transfers left halfway and verify the next one is refused with 429.
+    for (let i = 0; i < MAX_PENDING; i++) {
+      writeFileSync(path.join(pending, `r-${i}.part`), "half");
       writeFileSync(
         path.join(pending, `r-${i}.receipt.json`),
         JSON.stringify({

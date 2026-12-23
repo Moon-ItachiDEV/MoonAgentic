@@ -518,6 +518,15 @@ export function dayName(day: number, now: number): string {
   const d = new Date(dayStart(now, day));
   return `${cap(shortDay(d))} ${d.getDate()}`;
 }
+/** The day of a line met in a search, « hier », « demain », « ven. 11 »; nothing for today. */
+export function foundDay(day: number | null, now: number): string {
+  if (day === null) return tr("todoLower");
+  if (day === 0) return "";
+  if (day === -1) return tr("yesterday");
+  if (day === 1) return tr("tomorrow").toLowerCase();
+  const d = new Date(dayStart(now, day));
+  return `${shortDay(d)} ${d.getDate()}`;
+}
 export function repeatChoices(draft: Draft, now: number): [PlannerRepeat | undefined, string][] {
   const weekday = weekdayName(new Date(dayStart(now, draftDay(draft, now))));
   return [

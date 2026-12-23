@@ -44,6 +44,7 @@ import {
   type Draft,
   dayItems,
   dayStart,
+  foundDay,
   draftAt,
   draftDay,
   draftSays,
@@ -834,14 +835,6 @@ export function PlannerView(props: {
       </div>
     );
   };
-  const farOf = (x: PnItem): string => {
-    if (x.day === null) return tr("todoLower");
-    if (x.day === 0) return "";
-    if (x.day === -1) return "hier";
-    if (x.day === 1) return "demain";
-    const d = new Date(dayStart(now, x.day));
-    return `${shortDay(d)} ${d.getDate()}`;
-  };
   const toggleStack = (key: string) => {
     setPop(null);
     setUi((u) => ({ ...u, open: { ...u.open, [key]: !u.open[key] }, moved: key }));
@@ -935,7 +928,9 @@ export function PlannerView(props: {
     const todo = searching ? [] : items.filter((x) => x.st === "todo" && pass(x)).sort(todoOrder);
     const rows =
       searching || ui.projectId !== undefined
-        ? lines.slice(0, searching ? 24 : 8).map((x) => row(x, searching ? farOf(x) : ""))
+        ? lines
+            .slice(0, searching ? 24 : 8)
+            .map((x) => row(x, searching ? foundDay(x.day, now) : ""))
         : stacks(lines).map(stackOf);
     return (
       <>

@@ -22,7 +22,7 @@ const rules: [string, RegExp][] = [
   ["Identifiant à vérifier", /\b[A-Z][A-Z0-9]{1,40}_[A-Z][A-Z0-9_]{1,64}_[A-Z0-9]{3,48}\b/g],
 ];
 
-export function scan(source: string, literal = ""): Finding[] {
+function byRules(source: string): Finding[] {
   const matches: Finding[] = [];
   for (const [label, pattern] of rules) {
     for (const hit of source.matchAll(pattern)) {
@@ -30,21 +30,43 @@ export function scan(source: string, literal = ""): Finding[] {
       matches.push({ from: hit.index, to: hit.index + hit[0].length, label });
     }
   }
+  return matches;
+}
+
+function withTerm(source: string, matches: readonly Finding[], literal: string): Finding[] {
+  const all = [...matches];
   if (literal.trim() && literal !== "[masqué]") {
     let at = 0;
     while ((at = source.indexOf(literal, at)) !== -1) {
-      matches.push({ from: at, to: at + literal.length, label: "Terme choisi" });
+      all.push({ from: at, to: at + literal.length, label: "Terme choisi" });
       at += literal.length;
     }
   }
   const spans: Finding[] = [];
-  for (const hit of matches.sort((a, b) => a.from - b.from || b.to - a.to)) {
+  for (const hit of all.sort((a, b) => a.from - b.from || b.to - a.to)) {
     const prev = spans.at(-1);
     // Keep the entire union, e.g. a personal path inside a link.
     if (prev && prev.to > hit.from) prev.to = Math.max(prev.to, hit.to);
-    else spans.push(hit);
+    else spans.push({ ...hit });
   }
   return spans;
+}
+
+export function scan(source: string, literal = ""): Finding[] {
+  return withTerm(source, byRules(source), literal);
+}
+
+/** Scans a whole set of copies while one of them is edited. The rules are slow on a full
+ * export: what they found is kept for each text that has not changed since the last call. */
+export function scanner() {
+  let known: { value: string; matches: Finding[] }[] = [];
+  return (values: readonly string[], literal = ""): Finding[][] => {
+    known = values.map((value, i) => {
+      const before = known[i];
+      return before?.value === value ? before : { value, matches: byRules(value) };
+    });
+    return known.map(({ value, matches }) => withTerm(value, matches, literal));
+  };
 }
 
 export function mask(source: string, hits: readonly Finding[]): string {

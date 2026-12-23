@@ -197,7 +197,10 @@ function ThreadDecisionCard(props: {
 import { trackWindow } from "./DesktopSession.tsx";
 import type { WindowView } from "./desktop-resume.ts";
 
-export function App({ restored }: { restored?: WindowView } = {}) {
+export function App({
+  restored,
+  wakes = 0,
+}: { restored?: WindowView | undefined; wakes?: number } = {}) {
   useLocale();
   const state = useShellState();
   const route = useRoute();
@@ -328,6 +331,12 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(!!restored?.review);
   const reviewOnWake = useRef(restored?.review);
+  // A page that lived through a sleep checks its review again, as one opened anew does.
+  const lastWake = useRef(wakes);
+  if (lastWake.current !== wakes) {
+    lastWake.current = wakes;
+    reviewOnWake.current = restored?.review;
+  }
   useEffect(() => {
     if (!reviewOpen) reviewOnWake.current = undefined;
   }, [reviewOpen]);
@@ -1778,7 +1787,10 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             </Suspense>
           </ErrorBoundary>
         ) : route.name === "home" || route.name === "settings" ? (
-          <Home loading={!state.ready} onStart={() => start(true)} />
+          <Home
+            loading={!state.ready}
+            onStart={codeProjects.length ? undefined : () => start(true)}
+          />
         ) : route.name === "thread" ? (
           thread ? (
             <ThreadView
@@ -2217,7 +2229,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           onClose={() => setReviewOpen(false)}
         >
           <ReviewPanel
-            key={thread.id}
+            key={`${thread.id}:${wakes}`}
             open={reviewing}
             thread={thread}
             review={state.reviews[thread.id]}
@@ -2377,6 +2389,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
               mcpSecretsError={state.mcpSecretsError}
               hermes={state.hermes}
               onPickProject={pickProject}
+              onFirstSteps={() => start(true)}
             />
           </Suspense>
         </ErrorBoundary>

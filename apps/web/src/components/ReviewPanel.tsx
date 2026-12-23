@@ -13,7 +13,7 @@ import {
 } from "../desktop-resume.ts";
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
 import { useStudy, EvidenceBadge, StudyView } from "../changes/Study.tsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId, type Review } from "../connection.ts";
 import {
   type DiffLine,
@@ -228,6 +228,8 @@ function FileDiff(props: {
   );
 }
 
+const isOnline = () => connection.getState().status === "open";
+
 /**
  * « Modifications »: what the thread's agent changed on its branch. The files first, each
  * ticked or not for the commit; a file opens on its numbered diff, where any line takes a
@@ -369,14 +371,16 @@ export function ReviewPanel({
     );
   });
   // The server holds the files; ask on opening, once the branch exists, whenever a
-  // turn starts or ends, and on each change of tab: files written meanwhile show up.
+  // turn starts or ends, and on each change of tab: files written meanwhile show up. Asked
+  // again on a new connection: an answer on its way was lost with the one before.
+  const online = useSyncExternalStore(connection.subscribe, isOnline);
   useEffect(() => {
-    if (open) connection.send({ type: "workspace.review", threadId: thread.id });
-  }, [open, thread.id, running, workspace?.base, tab]);
+    if (open && online) connection.send({ type: "workspace.review", threadId: thread.id });
+  }, [open, online, thread.id, running, workspace?.base, tab]);
 
   const canForecast = !!workspace?.base && !!workspace.baseBranch && !thread.archived;
   useEffect(() => {
-    if (!open || !canForecast || running) return;
+    if (!open || !online || !canForecast || running) return;
     let live = true;
     connection.ask({ type: "workspace.forecast", requestId: newId(), threadId: thread.id }).then(
       (reply) => {
@@ -389,7 +393,7 @@ export function ReviewPanel({
     return () => {
       live = false;
     };
-  }, [open, thread.id, canForecast, running, workspace?.base, asks]);
+  }, [open, online, thread.id, canForecast, running, workspace?.base, asks]);
 
   const refresh = () => {
     connection.send({ type: "workspace.review", threadId: thread.id });

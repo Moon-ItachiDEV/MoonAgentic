@@ -3,6 +3,7 @@ import { useLocale } from "./i18n/locale.ts";
 import { routeOfPath } from "./router.ts";
 import { connection } from "./connection.ts";
 import { type DesktopShell } from "./desktop.ts";
+import { draftTally } from "./drafts.ts";
 import { appLock, shouldLock } from "./app-lock.ts";
 import {
   checkpoint,
@@ -31,6 +32,15 @@ function capture() {
   const review = diff?.thread === windowView.thread ? diff?.view : undefined;
   return checkpoint(state, { ...windowView, review }, connection.outstanding());
 }
+const TYPED = ["text", "search", "url", "email", "tel", "number", "textarea"];
+/** Whether the page holds words or files that live nowhere else: taken down, it loses them. */
+function unsaved() {
+  if (draftTally().temporary > 0) return true;
+  const fields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    "#scr input, #scr textarea",
+  );
+  return [...fields].some((f) => TYPED.includes(f.type) && !f.readOnly && !!f.value.trim());
+}
 const health = () => {
   const s = connection.getState();
   return s.status === "unauthorized"
@@ -46,12 +56,16 @@ export function DesktopSession({
   children,
 }: {
   shell: DesktopShell;
-  children: (restored?: WindowView) => ReactNode;
+  /** `wakes` counts the returns from sleep: the page may have lived through them. */
+  children: (restored: WindowView | undefined, wakes: number) => ReactNode;
 }) {
   const en = useLocale().language === "en";
   const access = useSyncExternalStore(connection.subscribe, health);
   const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
   const [phase, setPhase] = useState<"opening" | "sleeping" | "checking" | "open">("opening");
+  /** Asleep with something unsaved, the page stays, out of sight and out of reach. */
+  const [kept, keep] = useState(false);
+  const [wakes, woke] = useState(0);
   const [status, setStatus] = useState<Restored>();
   const [dismissed, dismiss] = useState(false);
   const before = useRef<Before | undefined>(undefined);
@@ -69,6 +83,7 @@ export function DesktopSession({
       started = true;
       if (event === "suspend") {
         remember();
+        keep(unsaved());
         connection.desktopSleep();
         setPhase("sleeping");
       } else {
@@ -120,48 +135,53 @@ export function DesktopSession({
       );
       dismiss(false);
     } else setStatus(undefined);
+    woke((n) => n + 1);
     setPhase("open");
   }, [access, phase]);
-  if (phase !== "open")
-    return (
-      <div className="wake-check" role="status">
-        {phase === "sleeping" ? (
-          en ? (
-            "Window sleeping"
-          ) : (
-            "Fenêtre en veille"
-          )
-        ) : access === "offline" ? (
-          <div>
-            <p>
-              {en
-                ? "Server unavailable. Check the connection before resuming."
-                : "Serveur indisponible. Vérifie la connexion avant de reprendre."}
-            </p>
-            <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 12 }}>
-              <button
-                type="button"
-                className="b2 ink press"
-                onClick={() => connection.desktopResume()}
-              >
-                {en ? "Retry" : "Réessayer"}
-              </button>
-              <a className="b2 soft press" href="/lecture.html">
-                {en ? "Offline reader" : "Liseuse hors ligne"}
-              </a>
-            </div>
-          </div>
-        ) : en ? (
-          "Checking access…"
-        ) : (
-          "Vérification des accès…"
-        )}
-      </div>
-    );
+  const away = phase !== "open";
   return (
     <>
-      {children(status?.view)}
-      {status && !dismissed && !locked && access === "ready" && (
+      {away && (
+        <div className="wake-check" role="status">
+          {phase === "sleeping" ? (
+            en ? (
+              "Window sleeping"
+            ) : (
+              "Fenêtre en veille"
+            )
+          ) : access === "offline" ? (
+            <div>
+              <p>
+                {en
+                  ? "Server unavailable. Check the connection before resuming."
+                  : "Serveur indisponible. Vérifie la connexion avant de reprendre."}
+              </p>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="b2 ink press"
+                  onClick={() => connection.desktopResume()}
+                >
+                  {en ? "Retry" : "Réessayer"}
+                </button>
+                <a className="b2 soft press" href="/lecture.html">
+                  {en ? "Offline reader" : "Liseuse hors ligne"}
+                </a>
+              </div>
+            </div>
+          ) : en ? (
+            "Checking access…"
+          ) : (
+            "Vérification des accès…"
+          )}
+        </div>
+      )}
+      {(!away || kept) && (
+        <div style={{ display: away ? "none" : "contents" }} inert={away}>
+          {children(status?.view, wakes)}
+        </div>
+      )}
+      {!away && status && !dismissed && !locked && access === "ready" && (
         <aside className="wake-report" aria-label={en ? "Wake summary" : "Retour de veille"}>
           <div role="status">
             <strong>{en ? "Wake summary" : "Retour de veille"}</strong>

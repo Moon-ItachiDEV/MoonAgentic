@@ -5,13 +5,16 @@ import { Sheet } from "../v2/Sheet.tsx";
 
 export type ComparisonSource = { agents: AgentInfo[]; agent?: AgentInfo; model?: string };
 const Comparison = lazy(() => import("./ModelComparison.tsx"));
-export function CompareModels(props: ComparisonSource) {
+export function CompareModels({
+  className = "mp-compare",
+  ...props
+}: ComparisonSource & { className?: string }) {
   const [open, show] = useState(false);
   return (
     <>
       <button
         type="button"
-        className="mp-compare press"
+        className={`${className} press`}
         aria-haspopup="dialog"
         onClick={() => show(true)}
       >
